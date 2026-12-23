@@ -24,6 +24,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        RegistroErro.instalarHandlerGlobal(this)
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 24, 32, 24) }
         layout.addView(TextView(this).apply {
             text = "DunkBot Treino\n\nBot de estudo para o treino contra bot do Dunk City Dynasty (LeBron base).\n" +
@@ -56,6 +57,10 @@ class MainActivity : Activity() {
             text = "3) Iniciar bot de treino"
             setOnClickListener { iniciar() }
         })
+        layout.addView(Button(this).apply {
+            text = "Limpar registro de erro"
+            setOnClickListener { RegistroErro.limpar(this@MainActivity); atualizarDiagnostico() }
+        })
         // v6: tela rolavel - diagnostico e botoes 2b/2c/3 nao podem ficar
         // fora da tela (em paisagem a altura e curta).
         val rolagem = ScrollView(this).apply {
@@ -80,15 +85,17 @@ class MainActivity : Activity() {
         val conectado = ToqueService.instancia != null
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         val bateriaLivre = pm.isIgnoringBatteryOptimizations(packageName)
-        diagnostico?.text = "DIAGNOSTICO v6\n" +
+        diagnostico?.text = "DIAGNOSTICO v7\n" +
             "Acessibilidade ligada nas configuracoes: " + (if (ligada) "SIM" else "NAO") + "\n" +
             "Servico de toques conectado: " + (if (conectado) "SIM" else "NAO") + "\n" +
             "Bateria sem restricoes: " + (if (bateriaLivre) "SIM" else "NAO") + "\n" +
             "Sobreposicao permitida: " + (if (Settings.canDrawOverlays(this)) "SIM" else "NAO") +
-            if (ligada && !conectado)
-                "\n\nLigada mas nao conectado = HyperOS matou o processo. " +
+            (if (ligada && !conectado)
+                "\n\nLigada mas nao conectado = processo caiu ou foi morto. " +
                 "Faca os passos 2b e 2c, depois desligue e ligue a acessibilidade."
-            else ""
+            else "") +
+            "\n\nUltimo erro registrado: " +
+            (RegistroErro.ler(this) ?: "nenhum")
     }
 
     private fun abrirInicioAutomatico() {
@@ -122,8 +129,14 @@ class MainActivity : Activity() {
         if (ToqueService.instancia == null) {
             Toast.makeText(this, "Falta ativar a acessibilidade (passo 2)", Toast.LENGTH_LONG).show(); return
         }
-        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        startActivityForResult(mpm.createScreenCaptureIntent(), pedidoCaptura)
+        try {
+            val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            startActivityForResult(mpm.createScreenCaptureIntent(), pedidoCaptura)
+        } catch (e: Throwable) {
+            RegistroErro.registrar(this, "MainActivity.iniciar", e)
+            Toast.makeText(this, "Erro ao iniciar: ${e.javaClass.simpleName}", Toast.LENGTH_LONG).show()
+            atualizarDiagnostico()
+        }
     }
 
     @Deprecated("fluxo simples do prototipo")
@@ -134,8 +147,14 @@ class MainActivity : Activity() {
                 putExtra(BotService.EXTRA_RESULTADO, resultCode)
                 putExtra(BotService.EXTRA_DADOS, data)
             }
-            startForegroundService(servico)
-            Toast.makeText(this, "Bot de treino iniciado. Abra o jogo no treino contra bot.", Toast.LENGTH_LONG).show()
+            try {
+                startForegroundService(servico)
+                Toast.makeText(this, "Bot de treino iniciado. Abra o jogo no treino contra bot.", Toast.LENGTH_LONG).show()
+            } catch (e: Throwable) {
+                RegistroErro.registrar(this, "MainActivity.onActivityResult", e)
+                Toast.makeText(this, "Erro ao iniciar o servico: ${e.javaClass.simpleName}", Toast.LENGTH_LONG).show()
+                atualizarDiagnostico()
+            }
         }
     }
 }
