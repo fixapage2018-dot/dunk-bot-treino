@@ -164,7 +164,7 @@ object RelatorioSessao {
     }
 
     /** Acao realmente disparada (sequencia de toques), com coordenadas. */
-    fun acaoDisparada(modo: ModoBot, acao: Acao, motivo: String, pontos: List<Pair<Float, Float>>) {
+    fun acaoDisparada(modo: ModoBot, acao: Acao, motivo: String, pontos: List<Pair<Float, Float>>, latenciaMs: Long = -1) {
         synchronized(trava) {
             if (!temSessao) return
             acoesPorTipo[acao.name] = (acoesPorTipo[acao.name] ?: 0) + 1
@@ -174,7 +174,7 @@ object RelatorioSessao {
             st.toques += pontos.size
             val coords = pontos.joinToString(" ") { "(%.0f,%.0f)".format(it.first, it.second) }
             linhas.appendLine(
-                "[${relogio(System.currentTimeMillis())}] ACAO modo=$modo $acao motivo=\"$motivo\" toques=${pontos.size} coordsPx=$coords")
+                "[${relogio(System.currentTimeMillis())}] ACAO modo=$modo $acao motivo=\"$motivo\" toques=${pontos.size} latenciaDeteccaoAcaoMs=$latenciaMs coordsPx=$coords")
         }
     }
 

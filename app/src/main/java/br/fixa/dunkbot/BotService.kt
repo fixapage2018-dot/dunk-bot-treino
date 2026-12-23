@@ -158,7 +158,7 @@ class BotService : Service() {
             } catch (_: Throwable) { ModoBot.AUTOMATICO }
             mostrarOverlay()
             LeitorTela.reiniciar(); Comportamento.reiniciar(); Repertorio.reiniciar()
-            PortaoPartida.reiniciar() // nasce FECHADO: menu nao recebe clique
+            PortaoPartida.reiniciar(); ConfirmacaoOponente.reiniciar() // nasce FECHADO: menu nao recebe clique
             RelatorioSessao.iniciar(modo) // log da sessao pro relatorio do Fixa
             ativo = true; rodando = true
             executor.execute { laco() }
@@ -252,6 +252,7 @@ class BotService : Service() {
                         Bitmap.createBitmap(bitmap, 0, 0, capturaLargura, capturaAltura) else bitmap
 
                     ultimoQuadroMs = System.currentTimeMillis(); quadrosPegos++
+                    val inicioQuadroMs = System.currentTimeMillis()
                     val estado = LeitorTela.ler(quadro)
                     // PORTAO: so age com certeza de partida (HUD confiante
                     // por quadros seguidos). Menu/carregamento/leitura fraca
@@ -315,13 +316,14 @@ class BotService : Service() {
                         Acao.CARGA_GIRO_ENTERRADA, Acao.GIRAR_SALTAR_TRAS,
                         Acao.COM_UMA_MAO, Acao.ENTERRADA_TANQUE,
                         Acao.FADEAWAY, Acao.CONCENTRADO_3, Acao.PUMP_FAKE, Acao.STEP_BACK,
-                        Acao.PULL_UP, Acao.REBOTE -> Limiares.COOLDOWN_COMBO_MS
+                        Acao.PULL_UP -> Limiares.COOLDOWN_COMBO_MS
+                        Acao.REBOTE -> Limiares.COOLDOWN_REBOTE_MS
                         else -> proximoCooldownMs
                     }
                     val desdeUltimoDesta = agora - (ultimoDisparoPorAcao[decisao.acao] ?: 0L)
                     // Clique SO com portao aberto e HUD confiante neste
                     // quadro. Fora de partida: nada, nunca.
-                    if (podeClicar && agora - ultimoToque > proximoCooldownMs &&
+                    if (podeClicar && agora - ultimoToque > Limiares.COOLDOWN_GLOBAL_MS &&
                         desdeUltimoDesta > cooldownAcao) {
                         val seq = Botoes.sequenciaCombo(decisao.acao, varianteCombo)
                         if (seq.isNotEmpty() && toques != null) {
@@ -333,16 +335,24 @@ class BotService : Service() {
                             // (no assistido ele ja esta solto: e do Fixa).
                             if (modo == ModoBot.AUTOMATICO) toques.pausarJoystickParaBotao()
                             val coordsAcao = mutableListOf<Pair<Float, Float>>()
-                            for ((ponto, espera) in seq) {
+                            // Combo RAPIDO (feedback Fixa: lento e na hora
+                            // errada): esperas pela metade e SEM dormir
+                            // depois do ultimo toque (era 600ms mortos
+                            // travando o laco a cada acao).
+                            val latenciaMs = System.currentTimeMillis() - inicioQuadroMs
+                            for ((i, par) in seq.withIndex()) {
+                                val (ponto, espera) = par
                                 val (x, y) = ponto.px(largura, altura)
                                 coordsAcao.add(x to y)
                                 toques.tocar(x, y)
-                                val esperaHumana = (espera *
-                                    kotlin.random.Random.nextDouble(0.8, 1.25)).toLong()
-                                Thread.sleep(esperaHumana)
+                                if (i < seq.size - 1) {
+                                    val esperaRapida = (espera * 0.5 *
+                                        kotlin.random.Random.nextDouble(0.85, 1.15)).toLong()
+                                    Thread.sleep(esperaRapida)
+                                }
                                 if (!ativo) break
                             }
-                            RelatorioSessao.acaoDisparada(modo, decisao.acao, decisao.motivo, coordsAcao)
+                            RelatorioSessao.acaoDisparada(modo, decisao.acao, decisao.motivo, coordsAcao, latenciaMs)
                             // ...e volta pro joystick na hora, se mexendo.
                             if (ativo && modo == ModoBot.AUTOMATICO) toques.manterJoystick(
                                 ultimoMovDx * raio, ultimoMovDy * raio, largura, altura)
@@ -383,7 +393,7 @@ class BotService : Service() {
                             "TREINO aguardando partida (sem quadro) - zero cliques\n" + diag }
                     }
                 }
-                Thread.sleep(60) // drena a fila da captura: leve pro Helio G99 Ultra
+                Thread.sleep(if (PortaoPartida.aberto) 25 else 60) // em partida: laco rapido (jogo rapido)
             } catch (e: Throwable) {
                 // v7: Throwable, nao so Exception - um Error aqui (ex.: OOM
                 // ou ExceptionInInitializerError) matava o processo inteiro.

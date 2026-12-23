@@ -53,10 +53,12 @@ enum class ModoBot { ASSISTIDO, AUTOMATICO }
 
 /** Limiares ajustaveis do timing (calibrar no treino contra bot). */
 object Limiares {
-    const val COOLDOWN_ROUBADA_MS = 2600L   // errar roubada deixa estatico: nunca spam
-    const val COOLDOWN_TOCO_MS = 1800L
-    const val COOLDOWN_COMBO_MS = 4200L
-    const val COOLDOWN_PASSADA_MS = 3500L
+    const val COOLDOWN_ROUBADA_MS = 5000L   // errar roubada deixa estatico: nunca spam
+    const val COOLDOWN_TOCO_MS = 3500L
+    const val COOLDOWN_COMBO_MS = 6000L
+    const val COOLDOWN_PASSADA_MS = 5000L
+    const val COOLDOWN_GLOBAL_MS = 1800L // anti-spam: 1 acao por janela
+    const val COOLDOWN_REBOTE_MS = 4000L
 }
 
 enum class Acao {
@@ -71,6 +73,19 @@ enum class Acao {
 
 data class Decisao(val acao: Acao, val motivo: String)
 
+/**
+ * Toco/roubada exigem oponente perto CONSISTENTE (relatorio 23/12:
+ * 1 deteccao virava toco/roubada no nada, provavel falso positivo).
+ */
+object ConfirmacaoOponente {
+    private var seguidos = 0
+    fun atualizar(e: EstadoJogo): Boolean {
+        seguidos = if (e.oponentePerto && e.oponenteX >= 0f) seguidos + 1 else 0
+        return seguidos >= 3
+    }
+    fun reiniciar() { seguidos = 0 }
+}
+
 /** Regras do playbook do LeBron base (build fisica). Somente treino contra bot. */
 object MotorDecisao {
     fun decidir(e: EstadoJogo): Decisao {
@@ -83,12 +98,13 @@ object MotorDecisao {
         // NADA DE ACAO SEM PERCEPCAO: sem ver meu anel, nao ajo.
         if (e.euX < 0f) return Decisao(Acao.AGUARDAR_LEITURA, "nao vi meu anel: zero acao")
         if (!e.atacando) {
+            val opConfirmado = ConfirmacaoOponente.atualizar(e)
             return when {
                 // Toco SO com oponente perto de verdade + bola subindo.
                 // (Antes: toco no ar sem inimigo - autoclicker, relato Fixa.)
-                e.oponentePerto && (e.atacanteAnimandoArremesso || e.bolaSubindo) ->
+                opConfirmado && (e.atacanteAnimandoArremesso || e.bolaSubindo) ->
                     Decisao(Acao.NEGACAO_ABSOLUTA, "oponente perto + bola subindo: toco")
-                e.oponentePerto -> Repertorio.defesa(e)
+                opConfirmado -> Repertorio.defesa(e)
                 // Rebote: bola subindo (arremesso no ar) sem oponente colado
                 // = disputar o rebote embaixo do garrafao (relato Fixa: parado
                 // embaixo do aro sem pegar). Botao Rebote = slot principal.
@@ -128,10 +144,11 @@ object MotorAssistido {
         }
         if (e.euX < 0f) return Decisao(Acao.AGUARDAR_LEITURA, "assistido: nao vi meu anel, zero acao")
         if (!e.atacando) {
+            val opConfirmado = ConfirmacaoOponente.atualizar(e)
             return when {
-                e.oponentePerto && (e.bolaSubindo || e.atacanteAnimandoArremesso) ->
+                opConfirmado && (e.bolaSubindo || e.atacanteAnimandoArremesso) ->
                     Decisao(Acao.NEGACAO_ABSOLUTA, "assistido: oponente perto + bola subindo, toco")
-                e.oponentePerto -> Repertorio.defesa(e)
+                opConfirmado -> Repertorio.defesa(e)
                 e.bolaSubindo -> Decisao(Acao.REBOTE, "assistido: bola no ar, rebote")
                 else -> Decisao(Acao.AGUARDAR_LEITURA, "assistido: defendendo com voce, esperando janela")
             }
@@ -162,8 +179,8 @@ object MotorAssistido {
  * sai; ao fechar, zero clique e zero joystick.
  */
 object PortaoPartida {
-    const val QUADROS_PARA_ABRIR = 4
-    const val QUADROS_PARA_FECHAR = 3
+    const val QUADROS_PARA_ABRIR = 3
+    const val QUADROS_PARA_FECHAR = 6
 
     var aberto = false
         private set
@@ -172,12 +189,22 @@ object PortaoPartida {
 
     fun reiniciar() { aberto = false; bonsSeguidos = 0; ruinsSeguidos = 0 }
 
-    /** HUD de partida confiante neste quadro? */
-    fun hudConfiante(e: EstadoJogo): Boolean {
-        val hab = e.scoreHabilidade
-        val ctx = e.scoreContexto
-        return (hab >= 0.32f && ctx >= 0.28f) || (ctx >= 0.35f && hab >= 0.22f)
+    /**
+     * Prova de partida SEM depender do template de habilidade
+     * (relatorio 23/12: hab 0,10-0,19 na partida real, portao abriu so
+     * 16,7% e o automatico ficou parado). Evidencias independentes:
+     * contexto ataque/defesa (2), meu anel (1), icone-bola (1),
+     * habilidade (1). Menu nao tem nenhuma; partida tem >=2.
+     */
+    fun evidencias(e: EstadoJogo): Int {
+        var n = 0
+        if (e.scoreContexto >= 0.35f) n += 2 else if (e.scoreContexto >= 0.28f) n += 1
+        if (e.euX >= 0f) n += 1
+        if (e.iconeBolaX >= 0f) n += 1
+        if (e.scoreHabilidade >= 0.32f) n += 1
+        return n
     }
+    fun hudConfiante(e: EstadoJogo): Boolean = evidencias(e) >= 2
 
     /**
      * Atualiza o portao com o quadro e diz se pode AGIR (clicar/arrastar).
@@ -193,7 +220,7 @@ object PortaoPartida {
         }
         // Clique so com portao aberto E HUD confiante NESTE quadro.
         // Movimento: portao aberto tolera ate 2 quadros fracos (roda aberta).
-        return aberto && hudConfiante(e)
+        return aberto && evidencias(e) >= 1
     }
 
     /** Pode manter o joystick? So com portao aberto (partida confirmada). */
