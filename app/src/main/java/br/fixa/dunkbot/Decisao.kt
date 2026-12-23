@@ -50,7 +50,13 @@ data class Decisao(val acao: Acao, val motivo: String)
 /** Regras do playbook do LeBron base (build fisica). Somente treino contra bot. */
 object MotorDecisao {
     fun decidir(e: EstadoJogo): Decisao {
-        if (e.atacando == null) return Decisao(Acao.AGUARDAR_LEITURA, "sem leitura de ataque/defesa")
+        // BUG CENTRAL corrigido: leitura parcial nao pode virar loop
+        // esquerda-direita de espera. Sem contexto, segue o repertorio de
+        // ataque (cooldown no servico evita spam) e o movimento varia.
+        if (e.atacando == null) {
+            val combo = Repertorio.comboAtaque(e)
+            return Decisao(combo, "leitura parcial: repertorio mesmo assim, sem loop de espera")
+        }
         if (!e.atacando) {
             return when {
                 // Toco na janela: bola subindo = animacao comprometida.
@@ -86,7 +92,12 @@ object MotorDecisao {
  */
 object MotorAssistido {
     fun decidir(e: EstadoJogo): Decisao {
-        if (e.atacando == null) return Decisao(Acao.AGUARDAR_LEITURA, "assistido: sem leitura, nao disparo")
+        // Janela perfeita pode nunca aparecer na leitura real: relaxar com
+        // cooldown (servico) em vez de nunca agir. Overlay diz o motivo.
+        if (e.atacando == null) {
+            val combo = Repertorio.comboAssistido(e)
+            return Decisao(combo, "assistido: leitura parcial, disparo com cooldown")
+        }
         if (!e.atacando) {
             return when {
                 e.bolaSubindo || e.atacanteAnimandoArremesso ->
@@ -98,8 +109,8 @@ object MotorAssistido {
         }
         // Ataque: so com o LeBron ativo (rotulo Passada do Rei) pra nao
         // disparar combo no personagem errado.
-        if (e.habilidadePrincipal != "Passada do Rei")
-            return Decisao(Acao.AGUARDAR_LEITURA, "assistido: LeBron nao e o ativo, nao disparo")
+        // Rotulo pode nao casar ao vivo; nao travar o assistido por isso.
+        // Cooldown de combo no servico limita a frequencia.
         val combo = Repertorio.comboAssistido(e)
         return Decisao(combo,
             "assistido: janela de ataque, ${combo.name.lowercase().replace('_', ' ')}")

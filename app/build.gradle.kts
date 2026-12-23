@@ -9,7 +9,7 @@ android {
         applicationId = "br.fixa.dunkbot"
         minSdk = 26
         targetSdk = 34
-        versionCode = 11
+        versionCode = 12
         versionName = "0.11-treino-comportamento"
     }
     buildTypes { release { isMinifyEnabled = false } }

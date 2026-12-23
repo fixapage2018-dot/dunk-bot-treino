@@ -82,7 +82,7 @@ object Comportamento {
                 // Sondando/hesitando/fintando: decide atacar, resetar ou seguir lendo.
                 else -> when {
                     e.anelPerto && sorteio < 35 -> Fase.FINTA
-                    sorteio < 45 -> Fase.ATACAR_DIAGONAL
+                    sorteio < 55 -> Fase.ATACAR_DIAGONAL
                     sorteio < 65 -> Fase.SONDAR_LATERAL
                     sorteio < 82 -> Fase.HESITAR
                     sorteio < 93 -> Fase.FINTA
@@ -106,7 +106,7 @@ object Comportamento {
         if (agoraMs >= fimFaseMs) {
             fase = proximaFase(e)
             fimFaseMs = agoraMs + duracao(fase)
-            if (Random.nextInt(100) < 45) lado = -lado
+            if (Random.nextInt(100) < 30) lado = -lado
             anguloBase = Random.nextDouble(-0.35, 0.35)
         }
         // Progresso 0..1 dentro da fase pra curvar a direcao (arco humano).
@@ -152,9 +152,12 @@ object Comportamento {
  */
 object Repertorio {
     private var ultimo: Acao? = null
+    private var cacheAcao: Acao? = null
+    private var cacheAteMs = 0L
+    private var cacheChave = ""
     private val historico = ArrayDeque<Acao>()
 
-    fun reiniciar() { ultimo = null; historico.clear() }
+    fun reiniciar() { ultimo = null; historico.clear(); cacheAcao = null; cacheAteMs = 0L }
 
     private fun escolher(opcoes: List<Pair<Acao, Int>>): Acao {
         val filtradas = opcoes.filter { it.first != ultimo }
@@ -173,8 +176,20 @@ object Repertorio {
         return filtradas.last().first.also { ultimo = it }
     }
 
-    /** Combo de ataque com bola, conforme o que a leitura enxerga. */
+    /** Combo de ataque com bola, conforme o que a leitura enxerga.
+     *  Escolha em cache por ~2,5s: decidir() roda ~8x/s e trocar de combo
+     *  a cada ciclo furava o cooldown e virava spam/bugado. */
     fun comboAtaque(e: EstadoJogo): Acao {
+        val chave = "${e.anelPerto}|${(e.moralPassada ?: 0) >= 1300 || e.habilidadePronta}"
+        val agora = System.currentTimeMillis()
+        val emCache = cacheAcao
+        if (emCache != null && chave == cacheChave && agora < cacheAteMs) return emCache
+        val escolhido = escolherComboAtaque(e)
+        cacheAcao = escolhido; cacheChave = chave; cacheAteMs = agora + 2500L
+        return escolhido
+    }
+
+    private fun escolherComboAtaque(e: EstadoJogo): Acao {
         val moralPronta = (e.moralPassada ?: 0) >= 1300 || e.habilidadePronta
         return when {
             // Defensor colado: giro, fadeaway, girar-e-saltar, passada.
