@@ -201,7 +201,7 @@ class ToqueService : AccessibilityService() {
     }
 
     private val callback = object : GestureDescription.GestureResultCallback() {
-        override fun onCompleted(gestureDescription: GestureDescription?) {
+        override fun onCompleted(gestureDescription: GestureDescription) {
             synchronized(trava) {
                 segmentoEmAndamento = false
                 when {
@@ -218,7 +218,7 @@ class ToqueService : AccessibilityService() {
             }
         }
 
-        override fun onCancelled(gestureDescription: GestureDescription?) {
+        override fun onCancelled(gestureDescription: GestureDescription) {
             synchronized(trava) {
                 segmentoEmAndamento = false; soltando = false; strokeAtual = null
                 // Cancelado pelo sistema (ex.: limite de duracao do gesto):
