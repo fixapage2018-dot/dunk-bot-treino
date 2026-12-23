@@ -42,7 +42,8 @@ enum class Acao {
     ROUBADA, GIRO_TANQUE, AGUARDAR_LEITURA,
     // Repertorio de combos (pesquisa de partidas/guias): nao e 1 combo so.
     CARGA_GIRO_ENTERRADA, GIRAR_SALTAR_TRAS, COM_UMA_MAO, ENTERRADA_TANQUE,
-    CORTAR_SEM_BOLA
+    CORTAR_SEM_BOLA, PUMP_FAKE, STEP_BACK, PULL_UP, SCREEN_SEM_BOLA,
+    REBOTE, CONTEST_DEFESA, DASH_RECUPERACAO
 }
 
 data class Decisao(val acao: Acao, val motivo: String)
@@ -63,14 +64,14 @@ object MotorDecisao {
                 e.atacanteAnimandoArremesso || e.bolaSubindo ->
                     Decisao(Acao.NEGACAO_ABSOLUTA, "bola subindo: toco agora, pega de qualquer angulo")
                 // Roubada so perto (bola exposta); cooldown no servico evita spam.
-                e.anelPerto ->
-                    Decisao(Acao.ROUBADA, "perto do atacante: tentar roubada sem sair da posicao")
+                e.anelPerto -> Repertorio.defesa(e)
                 else -> Decisao(Acao.DEFENDER_POSICAO, "ficar entre o homem e a cesta, nao pular cedo")
             }
         }
         if (e.comBola == false) {
             val bonus = if (e.placarDiferenca <= -3) " (perdendo 3+: Concentrado 3 mais rapido)" else ""
-            return Decisao(Acao.ESPACAR_SEM_BOLA, "abrir na linha de 3 p/ Concentrado 3 de recepcao$bonus")
+            val semBola = Repertorio.semBola()
+            return Decisao(semBola, "sem bola: ${semBola.name.lowercase().replace('_',' ')}$bonus")
         }
         if (e.doisMarcando || (e.companheiroLivre == true && (e.defensorDistanciaM ?: 9f) < 2f))
             return Decisao(Acao.PASSAR_LIVRE, "defensor colado/dois em cima: bola no companheiro livre")
@@ -102,8 +103,7 @@ object MotorAssistido {
             return when {
                 e.bolaSubindo || e.atacanteAnimandoArremesso ->
                     Decisao(Acao.NEGACAO_ABSOLUTA, "assistido: bola subindo, toco na janela")
-                e.anelPerto ->
-                    Decisao(Acao.ROUBADA, "assistido: perto, roubada na bola exposta")
+                e.anelPerto -> Repertorio.defesa(e)
                 else -> Decisao(Acao.AGUARDAR_LEITURA, "assistido: defendendo com voce, esperando janela")
             }
         }

@@ -9,8 +9,8 @@ android {
         applicationId = "br.fixa.dunkbot"
         minSdk = 26
         targetSdk = 34
-        versionCode = 12
-        versionName = "0.11-treino-comportamento"
+        versionCode = 13
+        versionName = "0.13-treino-playbook"
     }
     buildTypes { release { isMinifyEnabled = false } }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }

@@ -26,7 +26,12 @@ object Comportamento {
         ESPACAR,          // sem bola: abre pro perimetro
         CORTAR,           // sem bola: corte em direcao a cesta
         DEFESA_DESLIZE,   // deslize lateral acompanhando
-        DEFESA_RECUO      // micro-recuo mantendo entre homem e cesta
+        DEFESA_RECUO,     // micro-recuo mantendo entre homem e cesta
+        PUMP_FAKE,        // ameaca arremesso, defensor pula
+        STEP_BACK,        // recua criando espaco de arremesso
+        SCREEN,           // sem bola: sobe pra screen e rola
+        REBOTE,           // vai pra cesta disputar rebote
+        CLOSEOUT          // defesa: corre pra contestar arremessador
     }
 
     private var fase: Fase = Fase.SONDAR_LATERAL
@@ -52,6 +57,11 @@ object Comportamento {
         Fase.CORTAR -> Random.nextLong(500L, 901L)
         Fase.DEFESA_DESLIZE -> Random.nextLong(600L, 1101L)
         Fase.DEFESA_RECUO -> Random.nextLong(400L, 801L)
+        Fase.PUMP_FAKE -> Random.nextLong(300L, 551L)
+        Fase.STEP_BACK -> Random.nextLong(350L, 601L)
+        Fase.SCREEN -> Random.nextLong(700L, 1201L)
+        Fase.REBOTE -> Random.nextLong(600L, 1001L)
+        Fase.CLOSEOUT -> Random.nextLong(400L, 701L)
     }
 
     /**
@@ -68,8 +78,10 @@ object Comportamento {
                 else -> Fase.DEFESA_RECUO
             }
             e.comBola == false -> when {
-                sorteio < 55 -> Fase.ESPACAR
-                sorteio < 80 -> Fase.CORTAR
+                sorteio < 40 -> Fase.ESPACAR
+                sorteio < 62 -> Fase.CORTAR
+                sorteio < 80 -> Fase.SCREEN
+                sorteio < 92 -> Fase.REBOTE
                 else -> Fase.SONDAR_LATERAL
             }
             else -> when (fase) {
@@ -84,8 +96,10 @@ object Comportamento {
                     e.anelPerto && sorteio < 35 -> Fase.FINTA
                     sorteio < 55 -> Fase.ATACAR_DIAGONAL
                     sorteio < 65 -> Fase.SONDAR_LATERAL
-                    sorteio < 82 -> Fase.HESITAR
-                    sorteio < 93 -> Fase.FINTA
+                    sorteio < 78 -> Fase.HESITAR
+                    sorteio < 86 -> Fase.FINTA
+                    sorteio < 92 -> Fase.PUMP_FAKE
+                    sorteio < 97 -> Fase.STEP_BACK
                     else -> Fase.RECUAR_RESET
                 }
             }
@@ -133,6 +147,11 @@ object Comportamento {
             Fase.DEFESA_DESLIZE -> Pair(lado * 0.8f, 0.1f - 0.25f * curva)
             // Defesa recuo: mantem entre homem e cesta sem colar.
             Fase.DEFESA_RECUO -> Pair(lado * 0.35f, 0.65f)
+            Fase.PUMP_FAKE -> Pair(lado * 0.25f, -0.3f)
+            Fase.STEP_BACK -> Pair(lado * 0.45f, 0.85f)
+            Fase.SCREEN -> Pair(lado * 0.6f, -0.7f)
+            Fase.REBOTE -> Pair(-lado * 0.3f, -0.9f)
+            Fase.CLOSEOUT -> Pair(lado * 0.85f, -0.5f)
         }
         // Rotacao leve do angulo base: cada fase sai num angulo diferente.
         val c = cos(anguloBase).toFloat(); val s = sin(anguloBase).toFloat()
@@ -201,15 +220,38 @@ object Repertorio {
             ) + if (moralPronta) listOf(Acao.PASSADA_DO_REI to 25) else emptyList())
             // Angulo livre: combos que terminam em cesta, variando a entrada.
             else -> escolher(listOf(
-                Acao.INFILTRAR_CARGA_ENTERRADA to 30,
-                Acao.CARGA_GIRO_ENTERRADA to 25,
-                Acao.ENTERRADA_TANQUE to 20,
-                Acao.COM_UMA_MAO to 15,
+                Acao.INFILTRAR_CARGA_ENTERRADA to 26,
+                Acao.CARGA_GIRO_ENTERRADA to 22,
+                Acao.ENTERRADA_TANQUE to 16,
+                Acao.COM_UMA_MAO to 14,
+                Acao.PULL_UP to 10,
+                Acao.PUMP_FAKE to 7,
+                Acao.STEP_BACK to 7,
                 Acao.CONCENTRADO_3 to 5
             ) + if (moralPronta) listOf(Acao.PASSADA_DO_REI to 20) else emptyList())
         }
     }
 
-    /** Assistido: mesma variedade, disparada na janela (Fixa move). */
-    fun comboAssistido(e: EstadoJogo): Acao = comboAtaque(e)
+    /** ASSISTIDO = semi-manual: Fixa SO movimenta; bot decide e executa
+     *  tudo o resto (atacar, combos, arremessar, passar). Mesmo repertorio
+     *  do automatico + passe quando marcado, sem esperar janela perfeita. */
+    fun comboAssistido(e: EstadoJogo): Acao {
+        if (e.anelPerto && kotlin.random.Random.nextInt(100) < 18) {
+            ultimo = Acao.PASSAR_LIVRE; return Acao.PASSAR_LIVRE
+        }
+        return comboAtaque(e)
+    }
+
+    /** Defesa perto: roubada so em janela; contest e dash alternam pra
+     *  nao virar spam de steal (pesquisa: spam = vendido). */
+    fun defesa(e: EstadoJogo): Decisao {
+        val acao = escolher(listOf(
+            Acao.ROUBADA to 40, Acao.CONTEST_DEFESA to 40,
+            Acao.DASH_RECUPERACAO to 20))
+        return Decisao(acao, "defesa perto: ${acao.name.lowercase().replace('_',' ')}")
+    }
+
+    fun semBola(): Acao = escolher(listOf(
+        Acao.ESPACAR_SEM_BOLA to 40, Acao.CORTAR_SEM_BOLA to 25,
+        Acao.SCREEN_SEM_BOLA to 20, Acao.REBOTE to 15))
 }

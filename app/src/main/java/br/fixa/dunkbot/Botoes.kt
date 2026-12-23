@@ -54,6 +54,13 @@ object Botoes {
         Acao.COM_UMA_MAO -> Movimento(0.35f, -0.95f)
         Acao.ENTERRADA_TANQUE -> Movimento(-0.3f, -0.95f)
         Acao.CORTAR_SEM_BOLA -> Movimento(-0.55f, -0.85f)
+        Acao.PUMP_FAKE -> Movimento(0.25f, -0.3f)
+        Acao.STEP_BACK -> Movimento(0.45f, 0.85f)
+        Acao.PULL_UP -> Movimento(0.2f, -0.6f)
+        Acao.SCREEN_SEM_BOLA -> Movimento(0.6f, -0.7f)
+        Acao.REBOTE -> Movimento(-0.3f, -0.9f)
+        Acao.CONTEST_DEFESA -> Movimento(0f, -0.7f)
+        Acao.DASH_RECUPERACAO -> Movimento(0.85f, -0.5f)
         // Concentrado 3: micro-ajuste pra ficar aberto, nunca estatua.
         Acao.CONCENTRADO_3 -> Movimento(if (defesaParaDireita) 0.5f else -0.5f, 0.3f)
         // Esperando leitura: vai-e-volta curto. NUNCA parado - o jogo pune
@@ -83,7 +90,13 @@ object Botoes {
         Acao.COM_UMA_MAO -> listOf(SLOT_3 to 400L, SLOT_1 to 300L, PRINCIPAL_INFERIOR to 600L)
         // Giro de Tanque -> Enterrada de Tanque (faixa 3-5m do aro).
         Acao.ENTERRADA_TANQUE -> listOf(SLOT_4 to 450L, PRINCIPAL_INFERIOR to 650L)
-        Acao.ESPACAR_SEM_BOLA, Acao.CORTAR_SEM_BOLA,
+        Acao.PUMP_FAKE -> listOf(PRINCIPAL_INFERIOR to 280L, SLOT_1 to 300L, PRINCIPAL_INFERIOR to 600L)
+        Acao.STEP_BACK -> listOf(SLOT_4 to 350L, PRINCIPAL_INFERIOR to 650L)
+        Acao.PULL_UP -> listOf(SLOT_1 to 250L, PRINCIPAL_INFERIOR to 650L)
+        Acao.CONTEST_DEFESA -> listOf(PRINCIPAL_INFERIOR to 500L)
+        Acao.DASH_RECUPERACAO -> listOf(SLOT_1 to 350L)
+        Acao.REBOTE -> listOf(PRINCIPAL_INFERIOR to 500L)
+        Acao.ESPACAR_SEM_BOLA, Acao.CORTAR_SEM_BOLA, Acao.SCREEN_SEM_BOLA,
         Acao.DEFENDER_POSICAO, Acao.AGUARDAR_LEITURA -> emptyList()
     }
 

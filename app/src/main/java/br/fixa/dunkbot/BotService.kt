@@ -291,12 +291,13 @@ class BotService : Service() {
                     // 800-1150ms e esperas +-25%): nada de padrao igualzinho.
                     val cooldownAcao = when (decisao.acao) {
                         Acao.ROUBADA -> Limiares.COOLDOWN_ROUBADA_MS
-                        Acao.NEGACAO_ABSOLUTA -> Limiares.COOLDOWN_TOCO_MS
+                        Acao.NEGACAO_ABSOLUTA, Acao.CONTEST_DEFESA -> Limiares.COOLDOWN_TOCO_MS
                         Acao.PASSADA_DO_REI -> Limiares.COOLDOWN_PASSADA_MS
                         Acao.INFILTRAR_CARGA_ENTERRADA, Acao.GIRO_TANQUE,
                         Acao.CARGA_GIRO_ENTERRADA, Acao.GIRAR_SALTAR_TRAS,
                         Acao.COM_UMA_MAO, Acao.ENTERRADA_TANQUE,
-                        Acao.FADEAWAY, Acao.CONCENTRADO_3 -> Limiares.COOLDOWN_COMBO_MS
+                        Acao.FADEAWAY, Acao.CONCENTRADO_3, Acao.PUMP_FAKE, Acao.STEP_BACK,
+                        Acao.PULL_UP, Acao.REBOTE -> Limiares.COOLDOWN_COMBO_MS
                         else -> proximoCooldownMs
                     }
                     val desdeUltimoDesta = agora - (ultimoDisparoPorAcao[decisao.acao] ?: 0L)
