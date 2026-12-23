@@ -49,6 +49,19 @@ object RelatorioSessao {
     private var gestosCancelados = 0L
     private var gestosRecusados = 0L
     private var modoInicial = "-"
+    @Volatile private var modoAtual: ModoBot = ModoBot.AUTOMATICO
+
+    /** Contadores separados por modo: Fixa testa os dois na MESMA partida. */
+    private class StatsModo {
+        var quadros = 0L; var comAnel = 0L; var comOponente = 0L
+        var comIconeBola = 0L; var portaoAberto = 0L
+        var ataque = 0L; var defesa = 0L; var semLeitura = 0L
+        var toques = 0L; var gestosOk = 0L; var gestosCancelados = 0L; var gestosRecusados = 0L
+        val acoes = mutableMapOf<String, Int>()
+        val decisoes = mutableMapOf<String, Int>()
+    }
+    private val porModo = mutableMapOf<ModoBot, StatsModo>()
+    private fun stats(modo: ModoBot) = porModo.getOrPut(modo) { StatsModo() }
     @Volatile var temSessao = false
         private set
 
@@ -68,9 +81,19 @@ object RelatorioSessao {
             periodosSemQuadro = 0; msSemQuadro = 0; inicioSemQuadroMs = 0
             acoesPorTipo.clear(); decisoesPorTipo.clear()
             toquesDisparados = 0; gestosOk = 0; gestosCancelados = 0; gestosRecusados = 0
-            modoInicial = modo.name
+            modoInicial = modo.name; modoAtual = modo; porModo.clear()
             temSessao = true
             linhas.appendLine("[00:00] SESSAO INICIADA modo=$modo")
+        }
+    }
+
+    /** Troca de modo no meio da partida, com horario na linha do tempo. */
+    fun trocaModo(novo: ModoBot) {
+        synchronized(trava) {
+            val antigo = modoAtual; modoAtual = novo
+            if (!temSessao) return
+            linhas.appendLine("[${relogio(System.currentTimeMillis())}] " +
+                "=== TROCA DE MODO: $antigo -> $novo ===")
         }
     }
 
@@ -104,6 +127,17 @@ object RelatorioSessao {
                 true -> quadrosAtaque++; false -> quadrosDefesa++; null -> quadrosSemLeitura++
             }
             decisoesPorTipo[decisao.acao.name] = (decisoesPorTipo[decisao.acao.name] ?: 0) + 1
+            modoAtual = modo
+            val st = stats(modo)
+            st.quadros++
+            if (estado.euX >= 0f) st.comAnel++
+            if (estado.oponenteX >= 0f) st.comOponente++
+            if (estado.iconeBolaX >= 0f) st.comIconeBola++
+            if (PortaoPartida.aberto) st.portaoAberto++
+            when (estado.atacando) {
+                true -> st.ataque++; false -> st.defesa++; null -> st.semLeitura++
+            }
+            st.decisoes[decisao.acao.name] = (st.decisoes[decisao.acao.name] ?: 0) + 1
 
             val ctx = when (estado.atacando) { true -> "ATAQUE"; false -> "DEFESA"; null -> "SEM_LEITURA" }
             val assinatura = "$modo|$ctx|${PortaoPartida.aberto}|${estado.euX >= 0f}|" +
@@ -130,14 +164,17 @@ object RelatorioSessao {
     }
 
     /** Acao realmente disparada (sequencia de toques), com coordenadas. */
-    fun acaoDisparada(acao: Acao, motivo: String, pontos: List<Pair<Float, Float>>) {
+    fun acaoDisparada(modo: ModoBot, acao: Acao, motivo: String, pontos: List<Pair<Float, Float>>) {
         synchronized(trava) {
             if (!temSessao) return
             acoesPorTipo[acao.name] = (acoesPorTipo[acao.name] ?: 0) + 1
             toquesDisparados += pontos.size
+            val st = stats(modo)
+            st.acoes[acao.name] = (st.acoes[acao.name] ?: 0) + 1
+            st.toques += pontos.size
             val coords = pontos.joinToString(" ") { "(%.0f,%.0f)".format(it.first, it.second) }
             linhas.appendLine(
-                "[${relogio(System.currentTimeMillis())}] ACAO $acao motivo=\"$motivo\" toques=${pontos.size} coordsPx=$coords")
+                "[${relogio(System.currentTimeMillis())}] ACAO modo=$modo $acao motivo=\"$motivo\" toques=${pontos.size} coordsPx=$coords")
         }
     }
 
@@ -145,10 +182,11 @@ object RelatorioSessao {
     fun gesto(resultado: String) {
         synchronized(trava) {
             if (!temSessao) return
+            val st = stats(modoAtual)
             when (resultado) {
-                "ok" -> gestosOk++
-                "cancelado" -> gestosCancelados++
-                "recusado" -> gestosRecusados++
+                "ok" -> { gestosOk++; st.gestosOk++ }
+                "cancelado" -> { gestosCancelados++; st.gestosCancelados++ }
+                "recusado" -> { gestosRecusados++; st.gestosRecusados++ }
             }
         }
     }
@@ -215,6 +253,24 @@ object RelatorioSessao {
                      .joinToString(", ") { "${it.key}=${it.value}" }))
             sb.appendLine("- Toques disparados: $toquesDisparados")
             sb.appendLine("- Gestos: ok=$gestosOk cancelado=$gestosCancelados recusado=$gestosRecusados")
+            for (modo in ModoBot.values()) {
+                val st = porModo[modo] ?: continue
+                if (st.quadros == 0L && st.toques == 0L) continue
+                fun pctM(parte: Long) =
+                    if (st.quadros == 0L) "0%" else "%.1f%%".format(parte * 100.0 / st.quadros)
+                sb.appendLine()
+                sb.appendLine("## Resumo modo $modo")
+                sb.appendLine("- Quadros neste modo: ${st.quadros} (ataque ${st.ataque}, defesa ${st.defesa}, sem leitura ${st.semLeitura})")
+                sb.appendLine("- Meu anel visto: ${st.comAnel} (${pctM(st.comAnel)}), oponente: ${st.comOponente} (${pctM(st.comOponente)}), icone de bola: ${st.comIconeBola} (${pctM(st.comIconeBola)})")
+                sb.appendLine("- Portao aberto: ${st.portaoAberto} (${pctM(st.portaoAberto)})")
+                sb.appendLine("- Decisoes: " + (if (st.decisoes.isEmpty()) "nenhuma" else
+                    st.decisoes.entries.sortedByDescending { it.value }
+                        .joinToString(", ") { "${it.key}=${it.value}" }))
+                sb.appendLine("- Acoes disparadas: " + (if (st.acoes.isEmpty()) "nenhuma" else
+                    st.acoes.entries.sortedByDescending { it.value }
+                        .joinToString(", ") { "${it.key}=${it.value}" }))
+                sb.appendLine("- Toques: ${st.toques}; gestos ok=${st.gestosOk} cancelado=${st.gestosCancelados} recusado=${st.gestosRecusados}")
+            }
             sb.appendLine()
             sb.appendLine("## Linha do tempo (amostra de quadros + todas as acoes)")
             sb.appendLine("```")

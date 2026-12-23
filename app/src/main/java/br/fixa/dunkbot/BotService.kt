@@ -342,7 +342,7 @@ class BotService : Service() {
                                 Thread.sleep(esperaHumana)
                                 if (!ativo) break
                             }
-                            RelatorioSessao.acaoDisparada(decisao.acao, decisao.motivo, coordsAcao)
+                            RelatorioSessao.acaoDisparada(modo, decisao.acao, decisao.motivo, coordsAcao)
                             // ...e volta pro joystick na hora, se mexendo.
                             if (ativo && modo == ModoBot.AUTOMATICO) toques.manterJoystick(
                                 ultimoMovDx * raio, ultimoMovDy * raio, largura, altura)
@@ -427,7 +427,7 @@ class BotService : Service() {
             setBackgroundColor(Color.argb(220, 30, 90, 160)); setTextColor(Color.WHITE)
             setOnClickListener {
                 modo = if (modo == ModoBot.ASSISTIDO) ModoBot.AUTOMATICO else ModoBot.ASSISTIDO
-                RelatorioSessao.evento("MODO TROCADO para ${modo.name}")
+                RelatorioSessao.trocaModo(modo)
                 text = "MODO: ${modo.name} (tocar troca)"
                 try {
                     getSharedPreferences("dunkbot", MODE_PRIVATE).edit()
