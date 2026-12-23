@@ -11,7 +11,12 @@ data class EstadoJogo(
     val doisMarcando: Boolean = false,
     val defensorRecuou: Boolean = false,
     val atacanteAnimandoArremesso: Boolean = false,
-    val placarDiferenca: Int = 0            // negativo = perdendo
+    val placarDiferenca: Int = 0,           // negativo = perdendo
+    // Diagnostico honesto pro overlay (print do Fixa mostra onde travou):
+    val quadroLargura: Int = 0,
+    val quadroAltura: Int = 0,
+    val scoreHabilidade: Float = 0f,        // melhor Dice do rotulo (limiar 0.32)
+    val scoreContexto: Float = 0f           // melhor Dice ataque/defesa (limiar 0.35)
 )
 
 enum class Acao {
