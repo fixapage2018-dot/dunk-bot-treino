@@ -21,37 +21,38 @@ object Botoes {
     val SECUNDARIO_INFERIOR = Ponto(765, 925)  // Pedir Passe/Passe (ataque) / Roubada (defesa)
 
     /**
-     * Movimento de joystick por acao (v2): direcao normalizada (dx, dy em -1..1,
-     * dy negativo = empurrar pra cima da tela) e duracao do arrasto.
+     * Movimento de joystick por acao (v3): direcao normalizada (dx, dy em -1..1,
+     * dy negativo = empurrar pra cima da tela), mantida com o dedo segurado
+     * sem soltar (continueStroke) e variacao humana no ToqueService.
      * Direcao simples e honesta: nos quadros de treino a cesta fica no topo da tela
      * (488,170) e o jogador abaixo dela, entao infiltrar = empurrar pra cima.
      * Nao e leitura perfeita de posicao: e o empurrao certo pro playbook, a calibrar
      * ao vivo (lado de ataque pode inverter a direcao em alguns modos).
      */
-    data class Movimento(val dx: Float, val dy: Float, val duracaoMs: Long)
+    data class Movimento(val dx: Float, val dy: Float)
 
     fun movimento(acao: Acao, defesaParaDireita: Boolean): Movimento? = when (acao) {
         // Carga do Tanque precisa de embalo: empurrao forte na direcao da cesta.
-        Acao.INFILTRAR_CARGA_ENTERRADA -> Movimento(0f, -1f, 650L)
+        Acao.INFILTRAR_CARGA_ENTERRADA -> Movimento(0f, -1f)
         // Passada do Rei e side-step: passo lateral enquanto toca a habilidade.
-        Acao.PASSADA_DO_REI -> Movimento(0.9f, -0.2f, 350L)
+        Acao.PASSADA_DO_REI -> Movimento(0.9f, -0.2f)
         // Fadeaway: recuar criando espaco antes do arremesso.
-        Acao.FADEAWAY -> Movimento(0f, 0.8f, 350L)
+        Acao.FADEAWAY -> Movimento(0f, 0.8f)
         // Passe: um passo curto pra frente pra nao passar parado/marcado.
-        Acao.PASSAR_LIVRE -> Movimento(0f, -0.5f, 300L)
+        Acao.PASSAR_LIVRE -> Movimento(0f, -0.5f)
         // Sem bola: afastar pro perimetro, abrindo a linha de 3.
-        Acao.ESPACAR_SEM_BOLA -> Movimento(-0.6f, 0.8f, 550L)
+        Acao.ESPACAR_SEM_BOLA -> Movimento(-0.6f, 0.8f)
         // Defesa: deslize lateral curto, alternando o lado pra nao derivar pra fora.
         Acao.DEFENDER_POSICAO ->
-            Movimento(if (defesaParaDireita) 0.7f else -0.7f, 0.1f, 400L)
+            Movimento(if (defesaParaDireita) 0.7f else -0.7f, 0.1f)
         // Toco: passo curto em direcao a cesta antes de pular.
-        Acao.NEGACAO_ABSOLUTA -> Movimento(0f, -0.6f, 300L)
+        Acao.NEGACAO_ABSOLUTA -> Movimento(0f, -0.6f)
         // Concentrado 3: micro-ajuste pra ficar aberto, nunca estatua.
-        Acao.CONCENTRADO_3 -> Movimento(if (defesaParaDireita) 0.5f else -0.5f, 0.3f, 350L)
+        Acao.CONCENTRADO_3 -> Movimento(if (defesaParaDireita) 0.5f else -0.5f, 0.3f)
         // Esperando leitura: vai-e-volta curto. NUNCA parado - o jogo pune
         // inatividade/queda, atacando ou defendendo.
         Acao.AGUARDAR_LEITURA ->
-            Movimento(if (defesaParaDireita) 0.6f else -0.6f, 0f, 400L)
+            Movimento(if (defesaParaDireita) 0.6f else -0.6f, 0f)
     }
 
     /** Sequencia de toques (slot, esperaMsDepois) para executar cada acao. */
