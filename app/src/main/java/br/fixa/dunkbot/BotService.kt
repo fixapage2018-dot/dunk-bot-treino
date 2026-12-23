@@ -6,6 +6,8 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -65,32 +67,65 @@ class BotService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        RegistroErro.instalarHandlerGlobal(this)
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val resultado = intent?.getIntExtra(EXTRA_RESULTADO, 0) ?: 0
-        @Suppress("DEPRECATION")
-        val dados = intent?.getParcelableExtra<Intent>(EXTRA_DADOS)
-        if (dados == null) { stopSelf(); return START_NOT_STICKY }
+        // v7: NADA aqui pode derrubar o processo. No Android 14 (targetSdk 34)
+        // startForeground sem tipo e createVirtualDisplay sem registerCallback
+        // lancam excecao - era isso que crashava em loop, matando junto o
+        // servico de acessibilidade (mesmo processo).
+        try {
+            if (ativo) return START_NOT_STICKY // ja rodando: nao reinicia por cima
+            val resultado = intent?.getIntExtra(EXTRA_RESULTADO, 0) ?: 0
+            @Suppress("DEPRECATION")
+            val dados = intent?.getParcelableExtra<Intent>(EXTRA_DADOS)
+            if (dados == null) { stopSelf(); return START_NOT_STICKY }
 
-        startForeground(1, notificacao())
-        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        projecao = mpm.getMediaProjection(resultado, dados)
+            // Android 14: tipo do servico em primeiro plano tem que ir na
+            // chamada, igual ao manifest, senao MissingForegroundServiceType.
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(1, notificacao(),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+            } else {
+                startForeground(1, notificacao())
+            }
+            val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            val proj = mpm.getMediaProjection(resultado, dados)
+                ?: throw IllegalStateException("getMediaProjection retornou null")
+            projecao = proj
+            // Android 14: callback registrado ANTES de createVirtualDisplay,
+            // senao SecurityException.
+            proj.registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() {
+                    handler.post { pararTudo() }
+                }
+            }, handler)
 
-        val metricas = DisplayMetrics()
-        @Suppress("DEPRECATION")
-        (getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(metricas)
-        largura = metricas.widthPixels; altura = metricas.heightPixels
-        // Em paisagem o jogo roda 2400x1080 no Redmi do Fixa.
-        if (altura > largura) { val t = largura; largura = altura; altura = t }
+            val metricas = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            (getSystemService(Context.WINDOW_SERVICE) as WindowManager)
+                .defaultDisplay.getRealMetrics(metricas)
+            largura = metricas.widthPixels; altura = metricas.heightPixels
+            // Em paisagem o jogo roda 2400x1080 no Redmi do Fixa.
+            if (altura > largura) { val t = largura; largura = altura; altura = t }
+            if (largura <= 0 || altura <= 0) { largura = 2400; altura = 1080 }
 
-        leitor = ImageReader.newInstance(largura, altura, PixelFormat.RGBA_8888, 2)
-        telaVirtual = projecao?.createVirtualDisplay(
-            "DunkBotTreino", largura, altura, metricas.densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, leitor?.surface, null, null
-        )
-        mostrarOverlay()
-        LeitorTela.reiniciar()
-        ativo = true; rodando = true
-        executor.execute { laco() }
+            leitor = ImageReader.newInstance(largura, altura, PixelFormat.RGBA_8888, 2)
+            telaVirtual = proj.createVirtualDisplay(
+                "DunkBotTreino", largura, altura, metricas.densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, leitor?.surface, null, null
+            ) ?: throw IllegalStateException("createVirtualDisplay retornou null")
+            mostrarOverlay()
+            LeitorTela.reiniciar()
+            ativo = true; rodando = true
+            executor.execute { laco() }
+        } catch (e: Throwable) {
+            RegistroErro.registrar(this, "BotService.onStartCommand", e)
+            pararTudo()
+        }
         return START_NOT_STICKY
     }
 
@@ -99,13 +134,20 @@ class BotService : Service() {
             try {
                 val imagem = leitor?.acquireLatestImage()
                 if (imagem != null) {
-                    val plano = imagem.planes[0]
+                    var bitmap: Bitmap? = null
+                    var quadro: Bitmap? = null
+                    try {
+                    val planos = imagem.planes
+                    if (planos.isEmpty()) throw IllegalStateException("quadro sem planos")
+                    val plano = planos[0]
                     val buffer = plano.buffer
+                    if (plano.pixelStride <= 0) throw IllegalStateException("pixelStride invalido")
                     val larguraReal = largura + (plano.rowStride - plano.pixelStride * largura) / plano.pixelStride
-                    val bitmap = Bitmap.createBitmap(larguraReal, altura, Bitmap.Config.ARGB_8888)
+                    if (larguraReal < largura || larguraReal > largura * 2)
+                        throw IllegalStateException("larguraReal estranha: $larguraReal")
+                    bitmap = Bitmap.createBitmap(larguraReal, altura, Bitmap.Config.ARGB_8888)
                     bitmap.copyPixelsFromBuffer(buffer)
-                    imagem.close()
-                    val quadro = if (larguraReal != largura)
+                    quadro = if (larguraReal != largura)
                         Bitmap.createBitmap(bitmap, 0, 0, largura, altura) else bitmap
 
                     val estado = LeitorTela.ler(quadro)
@@ -158,6 +200,14 @@ class BotService : Service() {
                                 ultimoMovDx * raio, ultimoMovDy * raio, largura, altura)
                         }
                     }
+                    } finally {
+                        // v7: imagem sempre fechada e bitmaps reciclados -
+                        // 8 quadros/s de 2400x1080 sem reciclar = pressao de
+                        // memoria ate o processo morrer.
+                        try { imagem.close() } catch (_: Throwable) {}
+                        try { if (quadro != null && quadro !== bitmap) quadro.recycle() } catch (_: Throwable) {}
+                        try { bitmap?.recycle() } catch (_: Throwable) {}
+                    }
                 } else {
                     // Sem quadro novo: mantem o dedo segurado na ultima direcao.
                     val raio = largura * 0.09f
@@ -165,7 +215,10 @@ class BotService : Service() {
                         ultimoMovDx * raio, ultimoMovDy * raio, largura, altura)
                 }
                 Thread.sleep(120) // ~8 leituras/s: leve pro Helio G99 Ultra
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // v7: Throwable, nao so Exception - um Error aqui (ex.: OOM
+                // ou ExceptionInInitializerError) matava o processo inteiro.
+                RegistroErro.registrar(this, "BotService.laco", e)
                 handler.post { textoDecisao?.text = "TREINO: erro de leitura (${e.javaClass.simpleName})" }
                 // Mesmo com erro de leitura, o dedo continua segurado se
                 // mexendo (a cadeia de segmentos roda no ToqueService).
@@ -178,6 +231,7 @@ class BotService : Service() {
     }
 
     private fun mostrarOverlay() {
+      try {
         janela = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         textoDecisao = TextView(this).apply {
             text = "TREINO: aguardando leitura..."
@@ -229,6 +283,10 @@ class BotService : Service() {
         janela?.addView(overlay, params)
         tornarArrastavel(barrinha, aoTocar = null)
         tornarArrastavel(bolinhaOverlay!!, aoTocar = { alternarMinimizado(false) })
+      } catch (e: Throwable) {
+        // Overlay falhar (ex.: permissao revogada) nao derruba o processo.
+        RegistroErro.registrar(this, "BotService.mostrarOverlay", e)
+      }
     }
 
     private fun alternarMinimizado(minimizar: Boolean) {
@@ -257,7 +315,7 @@ class BotService : Service() {
                     if (arrastou) {
                         params.x = (inicioX + dx).coerceIn(0, largura - 120)
                         params.y = (inicioY + dy).coerceIn(0, altura - 80)
-                        overlay?.let { janela?.updateViewLayout(it, params) }
+                        try { overlay?.let { janela?.updateViewLayout(it, params) } } catch (_: Throwable) {}
                     }
                     true
                 }
@@ -271,14 +329,26 @@ class BotService : Service() {
     }
 
     private fun pararTudo() {
+        // v7: idempotente e blindado - chamar duas vezes (PARAR + onStop da
+        // projecao + onDestroy) nao pode crashar.
         ativo = false; rodando = false
-        ToqueService.instancia?.soltarJoystick() // so aqui o dedo levanta de vez
-        overlay?.let { janela?.removeView(it) }; overlay = null
-        telaVirtual?.release(); projecao?.stop(); leitor?.close()
-        stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
+        try { ToqueService.instancia?.soltarJoystick() } catch (_: Throwable) {}
+        try {
+            val ov = overlay
+            if (ov != null && ov.parent != null) janela?.removeView(ov)
+        } catch (_: Throwable) {}
+        overlay = null
+        try { telaVirtual?.release() } catch (_: Throwable) {}
+        telaVirtual = null
+        try { projecao?.stop() } catch (_: Throwable) {}
+        projecao = null
+        try { leitor?.close() } catch (_: Throwable) {}
+        leitor = null
+        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Throwable) {}
+        try { stopSelf() } catch (_: Throwable) {}
     }
 
-    override fun onDestroy() { if (ativo) pararTudo(); super.onDestroy() }
+    override fun onDestroy() { try { pararTudo() } catch (_: Throwable) {}; super.onDestroy() }
 
     private fun notificacao(): Notification {
         val canal = NotificationChannel("treino", "DunkBot Treino", NotificationManager.IMPORTANCE_LOW)
