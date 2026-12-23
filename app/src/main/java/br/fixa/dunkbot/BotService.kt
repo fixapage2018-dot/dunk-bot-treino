@@ -19,6 +19,8 @@ import android.os.IBinder
 import android.os.Looper
 import android.util.DisplayMetrics
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
@@ -43,6 +45,9 @@ class BotService : Service() {
     private var janela: WindowManager? = null
     private var overlay: LinearLayout? = null
     private var textoDecisao: TextView? = null
+    private var paramsOverlay: WindowManager.LayoutParams? = null
+    private var painelOverlay: LinearLayout? = null
+    private var bolinhaOverlay: Button? = null
     private val executor = Executors.newSingleThreadExecutor()
     private val handler = Handler(Looper.getMainLooper())
     @Volatile private var ativo = false
@@ -184,16 +189,85 @@ class BotService : Service() {
             setBackgroundColor(Color.rgb(200, 30, 30)); setTextColor(Color.WHITE)
             setOnClickListener { pararTudo() }
         }
+        // v6: overlay MOVEL (arrastar pela barrinha) e MINIMIZAVEL
+        // (botao - vira bolinha discreta; tocar na bolinha expande).
+        val minimizar = Button(this).apply {
+            text = "-"; textSize = 18f
+            setBackgroundColor(Color.argb(200, 60, 60, 60)); setTextColor(Color.WHITE)
+            setOnClickListener { alternarMinimizado(true) }
+        }
+        val barrinha = TextView(this).apply {
+            text = "== DunkBot (arraste) =="; textSize = 13f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.argb(200, 30, 30, 30)); setPadding(24, 12, 24, 12)
+        }
+        val cabecalho = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(barrinha, LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(minimizar)
+        }
+        painelOverlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(cabecalho); addView(textoDecisao); addView(parar)
+        }
+        bolinhaOverlay = Button(this).apply {
+            text = "BOT"; textSize = 12f
+            setBackgroundColor(Color.argb(200, 200, 30, 30)); setTextColor(Color.WHITE)
+            visibility = View.GONE
+        }
         overlay = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(textoDecisao); addView(parar)
+            addView(painelOverlay); addView(bolinhaOverlay)
         }
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = 8 }
+        ).apply { gravity = Gravity.TOP or Gravity.START; x = largura / 3; y = 8 }
+        paramsOverlay = params
         janela?.addView(overlay, params)
+        tornarArrastavel(barrinha, aoTocar = null)
+        tornarArrastavel(bolinhaOverlay!!, aoTocar = { alternarMinimizado(false) })
+    }
+
+    private fun alternarMinimizado(minimizar: Boolean) {
+        painelOverlay?.visibility = if (minimizar) View.GONE else View.VISIBLE
+        bolinhaOverlay?.visibility = if (minimizar) View.VISIBLE else View.GONE
+    }
+
+    /** Arrastar o overlay pra qualquer canto; toque curto chama aoTocar. */
+    private fun tornarArrastavel(alvo: View, aoTocar: (() -> Unit)?) {
+        var inicioX = 0; var inicioY = 0
+        var toqueX = 0f; var toqueY = 0f
+        var arrastou = false
+        alvo.setOnTouchListener { _, evento ->
+            val params = paramsOverlay ?: return@setOnTouchListener false
+            when (evento.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    inicioX = params.x; inicioY = params.y
+                    toqueX = evento.rawX; toqueY = evento.rawY
+                    arrastou = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (evento.rawX - toqueX).toInt()
+                    val dy = (evento.rawY - toqueY).toInt()
+                    if (kotlin.math.abs(dx) > 12 || kotlin.math.abs(dy) > 12) arrastou = true
+                    if (arrastou) {
+                        params.x = (inicioX + dx).coerceIn(0, largura - 120)
+                        params.y = (inicioY + dy).coerceIn(0, altura - 80)
+                        overlay?.let { janela?.updateViewLayout(it, params) }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!arrastou) aoTocar?.invoke()
+                    true
+                }
+                else -> false
+            }
+        }
     }
 
     private fun pararTudo() {
