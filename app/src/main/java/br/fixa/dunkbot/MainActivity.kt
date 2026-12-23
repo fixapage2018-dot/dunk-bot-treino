@@ -113,7 +113,7 @@ class MainActivity : Activity() {
     /** Relatorio de sessao (ideia do Fixa): salva .md em Downloads e abre
      *  o compartilhar pra ele mandar o arquivo pra mano analisar. */
     private fun gerarRelatorio() {
-        if (!RelatorioSessao.temSessao) {
+        if (!RelatorioSessao.temSessao && RelatorioSessao.textoSalvo(this) == null) {
             Toast.makeText(this, "Nenhuma sessao ainda: inicie o bot e jogue uma partida primeiro.",
                 Toast.LENGTH_LONG).show(); return
         }

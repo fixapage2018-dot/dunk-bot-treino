@@ -163,6 +163,25 @@ object RelatorioSessao {
         }
     }
 
+    /**
+     * Ao apertar PARAR: grava o relatorio num arquivo interno do app.
+     * Assim o log da partida sobrevive mesmo se o processo morrer antes
+     * de o Fixa gerar/compartilhar na tela do app.
+     */
+    fun persistirAoParar(contexto: Context) {
+        try {
+            if (!temSessao) return
+            File(contexto.filesDir, "ultima-sessao.md")
+                .writeText(gerarTexto(), Charsets.UTF_8)
+        } catch (_: Throwable) {}
+    }
+
+    /** Sessao salva em arquivo (ultimo PARAR), se houver. */
+    fun textoSalvo(contexto: Context): String? = try {
+        val f = File(contexto.filesDir, "ultima-sessao.md")
+        if (f.exists() && f.length() > 0) f.readText(Charsets.UTF_8) else null
+    } catch (_: Throwable) { null }
+
     fun gerarTexto(): String {
         synchronized(trava) {
             val agora = System.currentTimeMillis()
@@ -210,7 +229,7 @@ object RelatorioSessao {
      * Android 10+) e devolve a Uri pra compartilhar. Fallback: pasta do app.
      */
     fun salvar(contexto: Context): Uri? {
-        val texto = gerarTexto()
+        val texto = if (temSessao) gerarTexto() else textoSalvo(contexto) ?: return null
         val nome = "relatorio-dunkbot-" +
             SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date()) + ".md"
         return try {

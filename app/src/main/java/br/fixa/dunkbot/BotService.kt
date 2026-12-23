@@ -514,7 +514,10 @@ class BotService : Service() {
     private fun pararTudo() {
         // v7: idempotente e blindado - chamar duas vezes (PARAR + onStop da
         // projecao + onDestroy) nao pode crashar.
-        if (ativo) RelatorioSessao.evento("SESSAO ENCERRADA (PARAR)")
+        if (ativo) {
+            RelatorioSessao.evento("SESSAO ENCERRADA (PARAR)")
+            RelatorioSessao.persistirAoParar(this)
+        }
         ativo = false; rodando = false
         try { ToqueService.instancia?.soltarJoystick() } catch (_: Throwable) {}
         try {
