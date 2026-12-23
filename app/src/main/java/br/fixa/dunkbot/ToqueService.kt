@@ -1,7 +1,6 @@
 package br.fixa.dunkbot
 
 import android.accessibilityservice.AccessibilityService
-import android.accessibilityservice.AccessibilityServiceInfo
 import android.util.Log
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
@@ -46,27 +45,24 @@ class ToqueService : AccessibilityService() {
     private var wiggleParaUmLado = true
 
     override fun onServiceConnected() {
-        // v5: nunca deixar excecao derrubar o servico na partida (HyperOS
-        // mostra "Este servico esta com problemas" quando o bind morre).
-        try {
-            val info = serviceInfo ?: AccessibilityServiceInfo()
-            info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
-                AccessibilityEvent.TYPE_WINDOWS_CHANGED
-            info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
-            info.flags = info.flags or AccessibilityServiceInfo.DEFAULT
-            info.notificationTimeout = 100
-            serviceInfo = info
-        } catch (e: Exception) {
-            Log.w("DunkBot", "setServiceInfo falhou, seguindo com o do XML", e)
-        }
+        // v7: instancia primeiro e NENHUMA mutacao de serviceInfo. O XML ja
+        // declara tudo (canPerformGestures etc.); reescrever o serviceInfo
+        // na partida e um suspeito classico de servico "com problemas".
         instancia = this
-        Log.i("DunkBot", "ToqueService conectado")
+        try {
+            RegistroErro.instalarHandlerGlobal(this)
+            Log.i("DunkBot", "ToqueService conectado")
+        } catch (e: Throwable) {
+            RegistroErro.registrar(this, "ToqueService.onServiceConnected", e)
+        }
     }
     override fun onDestroy() {
-        synchronized(trava) {
-            alvoX = null; alvoY = null; pausado = true; querSoltar = true
-            strokeAtual = null; segmentoEmAndamento = false; soltando = false
-        }
+        try {
+            synchronized(trava) {
+                alvoX = null; alvoY = null; pausado = true; querSoltar = true
+                strokeAtual = null; segmentoEmAndamento = false; soltando = false
+            }
+        } catch (_: Throwable) {}
         if (instancia === this) instancia = null
         super.onDestroy()
     }
@@ -75,11 +71,15 @@ class ToqueService : AccessibilityService() {
 
     /** Toque simples num botao do HUD. Chamar com o joystick ja pausado. */
     fun tocar(x: Float, y: Float, duracaoMs: Long = 60L) {
-        val caminho = Path().apply { moveTo(x, y) }
-        val gesto = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(caminho, 0, duracaoMs))
-            .build()
-        dispatchGesture(gesto, null, null)
+        try {
+            val caminho = Path().apply { moveTo(x, y) }
+            val gesto = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(caminho, 0, duracaoMs))
+                .build()
+            dispatchGesture(gesto, null, null)
+        } catch (e: Throwable) {
+            RegistroErro.registrar(this, "ToqueService.tocar", e)
+        }
     }
 
     /**
@@ -88,6 +88,7 @@ class ToqueService : AccessibilityService() {
      * atualiza a direcao do proximo segmento, sem levantar o dedo.
      */
     fun manterJoystick(dx: Float, dy: Float, largura: Int, altura: Int) {
+      try {
         synchronized(trava) {
             val (cx, cy) = Botoes.JOYSTICK.px(largura, altura)
             centroX = cx; centroY = cy
@@ -99,6 +100,9 @@ class ToqueService : AccessibilityService() {
             // parado, comeca agora.
             if (!segmentoEmAndamento && strokeAtual == null) iniciarSegmento()
         }
+      } catch (e: Throwable) {
+        RegistroErro.registrar(this, "ToqueService.manterJoystick", e)
+      }
     }
 
     /**
@@ -121,10 +125,12 @@ class ToqueService : AccessibilityService() {
 
     /** Solta o joystick de vez (botao PARAR). Nao bloqueia. */
     fun soltarJoystick() {
-        synchronized(trava) {
-            alvoX = null; alvoY = null; pausado = true; querSoltar = true
-            if (!segmentoEmAndamento) { strokeAtual = null; soltando = false }
-        }
+        try {
+            synchronized(trava) {
+                alvoX = null; alvoY = null; pausado = true; querSoltar = true
+                if (!segmentoEmAndamento) { strokeAtual = null; soltando = false }
+            }
+        } catch (_: Throwable) {}
     }
 
     // ---- maquina de segmentos encadeados (sempre com `trava` segurada) ----
@@ -202,7 +208,9 @@ class ToqueService : AccessibilityService() {
         strokeAtual = stroke
         segmentoEmAndamento = true
         val gesto = GestureDescription.Builder().addStroke(stroke).build()
-        val ok = dispatchGesture(gesto, callback, handler)
+        val ok = try { dispatchGesture(gesto, callback, handler) } catch (e: Throwable) {
+            RegistroErro.registrar(this, "ToqueService.despachar", e); false
+        }
         if (!ok) {
             strokeAtual = null; segmentoEmAndamento = false; soltando = false
             agendarRetomada()
@@ -220,6 +228,7 @@ class ToqueService : AccessibilityService() {
 
     private val callback = object : GestureResultCallback() {
         override fun onCompleted(gestureDescription: GestureDescription) {
+          try {
             synchronized(trava) {
                 segmentoEmAndamento = false
                 when {
@@ -234,15 +243,23 @@ class ToqueService : AccessibilityService() {
                     else -> continuarSegmento()
                 }
             }
+          } catch (e: Throwable) {
+            RegistroErro.registrar(this@ToqueService, "ToqueService.onCompleted", e)
+            synchronized(trava) { segmentoEmAndamento = false; strokeAtual = null; soltando = false }
+          }
         }
 
         override fun onCancelled(gestureDescription: GestureDescription) {
+          try {
             synchronized(trava) {
                 segmentoEmAndamento = false; soltando = false; strokeAtual = null
                 // Cancelado pelo sistema (ex.: limite de duracao do gesto):
                 // se era pra estar se mexendo, recomeca do centro do joystick.
                 if (alvoX != null && !pausado && !querSoltar) agendarRetomada()
             }
+          } catch (e: Throwable) {
+            RegistroErro.registrar(this@ToqueService, "ToqueService.onCancelled", e)
+          }
         }
     }
 }
