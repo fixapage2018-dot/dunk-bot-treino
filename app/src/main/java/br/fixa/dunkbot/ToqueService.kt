@@ -25,7 +25,17 @@ import kotlin.random.Random
  * (e volta pro joystick logo em seguida, via manterJoystick).
  */
 class ToqueService : AccessibilityService() {
-    companion object { @Volatile var instancia: ToqueService? = null }
+    companion object {
+        @Volatile var instancia: ToqueService? = null
+        // Diagnostico pro overlay: ultimo resultado da cadeia de gestos.
+        @Volatile var ultimoGesto: String = "nunca"
+        @Volatile var ultimoCallbackMs: Long = 0L
+        fun estadoGesto(): String {
+            val idade = if (ultimoCallbackMs == 0L) -1
+                else (System.currentTimeMillis() - ultimoCallbackMs) / 1000
+            return if (idade < 0) ultimoGesto else "$ultimoGesto ha ${idade}s"
+        }
+    }
 
     private val trava = Any()
     private val handler = Handler(Looper.getMainLooper())
@@ -95,6 +105,13 @@ class ToqueService : AccessibilityService() {
             alvoX = cx + dx; alvoY = cy + dy
             pausado = false
             querSoltar = false
+            if (segmentoEmAndamento && ultimoCallbackMs > 0 &&
+                System.currentTimeMillis() - ultimoCallbackMs > 1500) {
+                // Cadeia travada (callback nunca veio): limpa e recomeca,
+                // senao o dedo fica preso e o personagem nao mexe nunca.
+                strokeAtual = null; segmentoEmAndamento = false; soltando = false
+                ultimoGesto = "reiniciado"
+            }
             // Se um segmento esta rolando (inclusive o de soltar), o
             // onCompleted encadeia o proximo ja com este alvo. Se esta
             // parado, comeca agora.
@@ -211,6 +228,7 @@ class ToqueService : AccessibilityService() {
         val ok = try { dispatchGesture(gesto, callback, handler) } catch (e: Throwable) {
             RegistroErro.registrar(this, "ToqueService.despachar", e); false
         }
+        ultimoGesto = if (ok) "ok" else "recusado"
         if (!ok) {
             strokeAtual = null; segmentoEmAndamento = false; soltando = false
             agendarRetomada()
@@ -228,6 +246,7 @@ class ToqueService : AccessibilityService() {
 
     private val callback = object : GestureResultCallback() {
         override fun onCompleted(gestureDescription: GestureDescription) {
+          ultimoCallbackMs = System.currentTimeMillis(); ultimoGesto = "ok"
           try {
             synchronized(trava) {
                 segmentoEmAndamento = false
@@ -250,6 +269,7 @@ class ToqueService : AccessibilityService() {
         }
 
         override fun onCancelled(gestureDescription: GestureDescription) {
+          ultimoCallbackMs = System.currentTimeMillis(); ultimoGesto = "cancelado"
           try {
             synchronized(trava) {
                 segmentoEmAndamento = false; soltando = false; strokeAtual = null
