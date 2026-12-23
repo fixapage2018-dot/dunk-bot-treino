@@ -153,6 +153,27 @@ object Comportamento {
             Fase.REBOTE -> Pair(-lado * 0.3f, -0.9f)
             Fase.CLOSEOUT -> Pair(lado * 0.85f, -0.5f)
         }
+        // DEFESA COM ALVO MARCADO: movimento em direcao ao circulo de
+        // marcacao, parando a distancia de contest (nem colado, nem longe),
+        // entre o alvo e a cesta (cesta ~topo). Sem alvo visto, fases acima.
+        if (e.atacando == false && e.euX >= 0f && e.oponenteX >= 0f) {
+            val vx = e.oponenteX - e.euX; val vy = e.oponenteY - e.euY
+            val dist = kotlin.math.hypot(vx, vy)
+            if (dist > 0.001f) {
+                val intensidade = when {
+                    dist > 0.22f -> 1.0f        // longe: corre pro alvo
+                    dist > 0.12f -> 0.65f       // aproxima sob controle
+                    dist > 0.07f -> 0.30f       // distancia de contest: desliza
+                    else -> -0.35f              // colado demais: micro-recuo
+                }
+                // vies leve pra ficar entre alvo e cesta (pra cima da tela)
+                var mx = vx / dist * intensidade
+                var my = vy / dist * intensidade - 0.12f
+                val n = kotlin.math.hypot(mx, my)
+                if (n > 1f) { mx /= n; my /= n }
+                return Botoes.Movimento(mx, my)
+            }
+        }
         // Rotacao leve do angulo base: cada fase sai num angulo diferente.
         val c = cos(anguloBase).toFloat(); val s = sin(anguloBase).toFloat()
         var rx = dx * c - dy * s

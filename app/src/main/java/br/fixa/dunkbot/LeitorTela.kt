@@ -74,6 +74,7 @@ object LeitorTela {
         ultimaHabilidade = null; quadrosSemHabilidade = 99
         bolaYAnterior = null
         euAnteriorX = -1f; euAnteriorY = -1f; quadrosSemEu = 99
+        alvoAnteriorX = -1f; alvoAnteriorY = -1f
     }
 
     /** Mascara branca da caixa, amostrada na resolucao do template (1200x540). */
@@ -150,6 +151,7 @@ object LeitorTela {
     // Continuidade do anel: visto ha poucos quadros mantem 'eu'
     private var euAnteriorX = -1f; private var euAnteriorY = -1f
     private var quadrosSemEu = 99
+    private var alvoAnteriorX = -1f; private var alvoAnteriorY = -1f
 
     /**
      * Sinais de janela por cor, amostrados (barato pro Helio G99):
@@ -251,13 +253,25 @@ object LeitorTela {
             quadrosSemEu++
             floatArrayOf(euAnteriorX, euAnteriorY) // continuidade, nao cegueira
         } else { euAnteriorX = -1f; euAnteriorY = -1f; null }
-        // Oponente: marcador vermelho vivo mais perto de mim (sem eu, nao
-        // afirmo oponente: cor vermelha sozinha e a quadra inteira).
+        // Oponente-alvo: CIRCULO DE MARCACAO (info do Fixa: na defesa fica
+        // um circulo embaixo do oponente que ele marca; guias: cone verde/
+        // elipse do matchup). Prova offline analise/marcacao: elipse
+        // vermelha/rosa oca nucleo ~(190-214,0-10,49-80), 68/90 quadros
+        // de defesa (76%) com anel certo, 5% FP. Pode haver 2 aneis:
+        // alvo = mais perto do meu anel + continuidade do alvo anterior.
         val vermelhos = if (eu == null) emptyList() else
-            componentes(b) { r, g, bl -> r > 200 && g < 80 && bl < 80 }
-                .filter { it[0] in 0.06f..0.94f && it[1] in 0.16f..0.95f && it[4] in 2f..60f }
+            componentes(b) { r, g, bl -> r > 165 && g < 75 && bl < 135 && r > g + 110 && r > bl + 80 }
+                .filter { it[0] in 0.06f..0.84f && it[1] in 0.324f..0.935f &&
+                    it[2] in 0.018f..0.117f && it[3] in 0.009f..0.089f &&
+                    it[2] / maxOf(it[3], 0.001f) >= 0.77f && it[4] in 6f..275f &&
+                    !(it[0] < 0.225f && it[1] > 0.59f) && // joystick
+                    !(it[0] > 0.79f && it[1] > 0.53f) }   // botoes direita
         val op = if (eu == null) null else vermelhos.minByOrNull {
-            kotlin.math.hypot(it[0] - eu[0], it[1] - eu[1]) }
+            var d = kotlin.math.hypot(it[0] - eu[0], it[1] - eu[1])
+            if (alvoAnteriorX >= 0f &&
+                kotlin.math.hypot(it[0] - alvoAnteriorX, it[1] - alvoAnteriorY) < 0.15f) d *= 0.5f
+            d }
+        if (op != null) { alvoAnteriorX = op[0]; alvoAnteriorY = op[1] }
         val bolas = componentes(b) { r, g, bl -> r > 210 && g in 100..185 && bl < 80 }
             .filter { it[0] in 0.06f..0.94f && it[1] in 0.10f..0.95f && it[4] in 2f..40f }
         val bola = bolas.maxByOrNull { it[4] }

@@ -60,6 +60,7 @@ class BotService : Service() {
     private var ultimoFlipDirecao = 0L
     private var proximoFlipMs = 600L      // varia a cada troca de lado
     private var proximoCooldownMs = 900L  // varia a cada combo
+    private var ultimoDefesaSegurado = 0L
     private var defesaParaDireita = true // alterna o deslize lateral na defesa
     // Ultima direcao de movimento: mantida mesmo sem quadro novo ou em erro
     // de leitura - o personagem nunca fica parado (punicao por inatividade).
@@ -319,6 +320,20 @@ class BotService : Service() {
                         Acao.PULL_UP -> Limiares.COOLDOWN_COMBO_MS
                         Acao.REBOTE -> Limiares.COOLDOWN_REBOTE_MS
                         else -> proximoCooldownMs
+                    }
+                    // BOTAO DEFESA (pesquisa: SEGURAR mantem na frente do
+                    // ball handler e aumenta contest; nao e 100% - relato
+                    // Fixa). Segura ~650ms repetido enquanto defende com
+                    // alvo marcado visto; no assistido tambem (ele move).
+                    if (podeClicar && estado.atacando == false && estado.oponenteX >= 0f &&
+                        agora - ultimoDefesaSegurado > 900L && toques != null &&
+                        decisao.acao != Acao.NEGACAO_ABSOLUTA && decisao.acao != Acao.ROUBADA) {
+                        ultimoDefesaSegurado = agora
+                        val (dxp, dyp) = Botoes.SLOT_3.px(largura, altura)
+                        if (modo == ModoBot.AUTOMATICO) toques.pausarJoystickParaBotao()
+                        toques.tocar(dxp, dyp, 650L)
+                        if (ativo && modo == ModoBot.AUTOMATICO) toques.manterJoystick(
+                            ultimoMovDx * raio, ultimoMovDy * raio, largura, altura)
                     }
                     val desdeUltimoDesta = agora - (ultimoDisparoPorAcao[decisao.acao] ?: 0L)
                     // Clique SO com portao aberto e HUD confiante neste

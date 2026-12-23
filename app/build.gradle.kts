@@ -9,7 +9,7 @@ android {
         applicationId = "br.fixa.dunkbot"
         minSdk = 26
         targetSdk = 34
-        versionCode = 23
+        versionCode = 24
         versionName = "0.23-relatorio"
     }
     buildTypes { release { isMinifyEnabled = false } }
