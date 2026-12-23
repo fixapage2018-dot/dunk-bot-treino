@@ -49,6 +49,11 @@ object Botoes {
         Acao.NEGACAO_ABSOLUTA -> Movimento(0f, -0.6f)
         Acao.ROUBADA -> Movimento(0f, -0.4f)
         Acao.GIRO_TANQUE -> Movimento(0.6f, -0.6f)
+        Acao.CARGA_GIRO_ENTERRADA -> Movimento(-0.55f, -0.85f)
+        Acao.GIRAR_SALTAR_TRAS -> Movimento(0.5f, 0.75f)
+        Acao.COM_UMA_MAO -> Movimento(0.35f, -0.95f)
+        Acao.ENTERRADA_TANQUE -> Movimento(-0.3f, -0.95f)
+        Acao.CORTAR_SEM_BOLA -> Movimento(-0.55f, -0.85f)
         // Concentrado 3: micro-ajuste pra ficar aberto, nunca estatua.
         Acao.CONCENTRADO_3 -> Movimento(if (defesaParaDireita) 0.5f else -0.5f, 0.3f)
         // Esperando leitura: vai-e-volta curto. NUNCA parado - o jogo pune
@@ -61,7 +66,8 @@ object Botoes {
     fun sequencia(acao: Acao): List<Pair<Ponto, Long>> = when (acao) {
         // Combo principal do video oficial: Carga do Tanque -> entrar -> enterrar.
         // Slots exatos de Carga/Enterrada variam por contexto: ajustar apos calibracao ao vivo.
-        Acao.INFILTRAR_CARGA_ENTERRADA -> listOf(SLOT_3 to 450L, PRINCIPAL_INFERIOR to 600L)
+        // Pesquisa lote C: Carga de Tanque -> Com uma Mao (stun -> enterra).
+        Acao.INFILTRAR_CARGA_ENTERRADA -> listOf(SLOT_3 to 450L, SLOT_1 to 300L, PRINCIPAL_INFERIOR to 600L)
         Acao.PASSAR_LIVRE -> listOf(SECUNDARIO_INFERIOR to 400L)
         Acao.PASSADA_DO_REI -> listOf(HABILIDADE_PRINCIPAL to 700L)
         Acao.FADEAWAY -> listOf(SLOT_4 to 700L)
@@ -70,19 +76,33 @@ object Botoes {
         Acao.ROUBADA -> listOf(SECUNDARIO_INFERIOR to 450L)
         // Carga de Giro / Giro de Tanque: slot estimado, calibrar ao vivo.
         Acao.GIRO_TANQUE -> listOf(SLOT_4 to 500L, PRINCIPAL_INFERIOR to 600L)
-        Acao.ESPACAR_SEM_BOLA, Acao.DEFENDER_POSICAO, Acao.AGUARDAR_LEITURA -> emptyList()
+        // Combos do repertorio (slots estimados do arco direito, calibrar ao vivo):
+        Acao.CARGA_GIRO_ENTERRADA ->
+            listOf(SLOT_3 to 380L, SLOT_4 to 420L, PRINCIPAL_INFERIOR to 600L)
+        Acao.GIRAR_SALTAR_TRAS -> listOf(SLOT_4 to 650L)
+        Acao.COM_UMA_MAO -> listOf(SLOT_3 to 400L, SLOT_1 to 300L, PRINCIPAL_INFERIOR to 600L)
+        // Giro de Tanque -> Enterrada de Tanque (faixa 3-5m do aro).
+        Acao.ENTERRADA_TANQUE -> listOf(SLOT_4 to 450L, PRINCIPAL_INFERIOR to 650L)
+        Acao.ESPACAR_SEM_BOLA, Acao.CORTAR_SEM_BOLA,
+        Acao.DEFENDER_POSICAO, Acao.AGUARDAR_LEITURA -> emptyList()
     }
 
     /** Variantes de combo tipo player real (tempos base; servico varia +-25%). */
     fun sequenciaCombo(acao: Acao, variante: Int): List<Pair<Ponto, Long>> = when (acao) {
         Acao.INFILTRAR_CARGA_ENTERRADA -> when (variante % 3) {
-            0 -> listOf(SLOT_3 to 450L, PRINCIPAL_INFERIOR to 600L)          // Carga -> Enterrada
+            0 -> listOf(SLOT_3 to 450L, SLOT_1 to 300L, PRINCIPAL_INFERIOR to 600L) // Carga -> Com uma Mao
             1 -> listOf(SLOT_3 to 380L, SLOT_4 to 420L, PRINCIPAL_INFERIOR to 600L) // Carga de Giro -> Enterrada
             else -> listOf(SLOT_1 to 300L, SLOT_3 to 450L, PRINCIPAL_INFERIOR to 600L) // Arrancada -> Carga -> Enterrada
         }
         Acao.PASSADA_DO_REI -> if (variante % 2 == 0)
             listOf(HABILIDADE_PRINCIPAL to 700L)                            // Passada normal
         else listOf(SLOT_1 to 250L, HABILIDADE_PRINCIPAL to 650L)           // Passada rapida apos arrancada
+        Acao.GIRO_TANQUE -> if (variante % 2 == 0)
+            listOf(SLOT_4 to 500L, PRINCIPAL_INFERIOR to 600L)
+        else listOf(SLOT_4 to 450L, SLOT_2 to 550L)
+        Acao.FADEAWAY -> if (variante % 2 == 0)
+            listOf(SLOT_4 to 700L)
+        else listOf(SLOT_1 to 250L, SLOT_4 to 650L)
         else -> sequencia(acao)
     }
 }

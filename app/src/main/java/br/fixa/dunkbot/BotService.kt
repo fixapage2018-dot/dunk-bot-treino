@@ -140,7 +140,7 @@ class BotService : Service() {
                     .getString("modo", ModoBot.AUTOMATICO.name) ?: ModoBot.AUTOMATICO.name)
             } catch (_: Throwable) { ModoBot.AUTOMATICO }
             mostrarOverlay()
-            LeitorTela.reiniciar()
+            LeitorTela.reiniciar(); Comportamento.reiniciar(); Repertorio.reiniciar()
             ativo = true; rodando = true
             executor.execute { laco() }
         } catch (e: Throwable) {
@@ -254,7 +254,8 @@ class BotService : Service() {
                         " | toques ${if (ToqueService.instancia != null) "SIM" else "NAO"}" +
                         " gesto ${ToqueService.estadoGesto()}"
                     handler.post { textoDecisao?.text =
-                        "TREINO ${modo.name} $ctx | $hab: ${decisao.acao}\n${decisao.motivo}\n$diag" }
+                        "TREINO ${modo.name} $ctx | $hab: ${decisao.acao}" +
+                        " fase ${Comportamento.nomeFase()}\n${decisao.motivo}\n$diag" }
 
                     val agora = System.currentTimeMillis()
                     val toques = ToqueService.instancia
@@ -273,8 +274,11 @@ class BotService : Service() {
                     // Aqui so atualizamos a direcao a cada ciclo, em TODA acao,
                     // inclusive esperando leitura. Nunca parado: o jogo pune
                     // inatividade/queda. Raio ~9% da largura da tela.
-                    val mov = Botoes.movimento(decisao.acao, defesaParaDireita)
-                    if (mov != null) { ultimoMovDx = mov.dx; ultimoMovDy = mov.dy }
+                    // Movimento tipo player real: maquina de fases (sondar,
+                    // hesitar, fintar, atacar diagonal, resetar, espacar,
+                    // cortar, deslizar) - NAO so pra frente.
+                    val mov = Comportamento.direcao(estado, agora)
+                    ultimoMovDx = mov.dx; ultimoMovDy = mov.dy
                     val raio = minOf(largura, altura) * 0.13f
                     if (modo == ModoBot.AUTOMATICO) {
                         toques?.manterJoystick(ultimoMovDx * raio, ultimoMovDy * raio, largura, altura)
@@ -289,7 +293,10 @@ class BotService : Service() {
                         Acao.ROUBADA -> Limiares.COOLDOWN_ROUBADA_MS
                         Acao.NEGACAO_ABSOLUTA -> Limiares.COOLDOWN_TOCO_MS
                         Acao.PASSADA_DO_REI -> Limiares.COOLDOWN_PASSADA_MS
-                        Acao.INFILTRAR_CARGA_ENTERRADA, Acao.GIRO_TANQUE -> Limiares.COOLDOWN_COMBO_MS
+                        Acao.INFILTRAR_CARGA_ENTERRADA, Acao.GIRO_TANQUE,
+                        Acao.CARGA_GIRO_ENTERRADA, Acao.GIRAR_SALTAR_TRAS,
+                        Acao.COM_UMA_MAO, Acao.ENTERRADA_TANQUE,
+                        Acao.FADEAWAY, Acao.CONCENTRADO_3 -> Limiares.COOLDOWN_COMBO_MS
                         else -> proximoCooldownMs
                     }
                     val desdeUltimoDesta = agora - (ultimoDisparoPorAcao[decisao.acao] ?: 0L)

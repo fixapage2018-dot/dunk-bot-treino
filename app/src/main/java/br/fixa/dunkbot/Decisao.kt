@@ -39,7 +39,10 @@ object Limiares {
 enum class Acao {
     INFILTRAR_CARGA_ENTERRADA, PASSAR_LIVRE, PASSADA_DO_REI, FADEAWAY,
     CONCENTRADO_3, ESPACAR_SEM_BOLA, DEFENDER_POSICAO, NEGACAO_ABSOLUTA,
-    ROUBADA, GIRO_TANQUE, AGUARDAR_LEITURA
+    ROUBADA, GIRO_TANQUE, AGUARDAR_LEITURA,
+    // Repertorio de combos (pesquisa de partidas/guias): nao e 1 combo so.
+    CARGA_GIRO_ENTERRADA, GIRAR_SALTAR_TRAS, COM_UMA_MAO, ENTERRADA_TANQUE,
+    CORTAR_SEM_BOLA
 }
 
 data class Decisao(val acao: Acao, val motivo: String)
@@ -70,10 +73,9 @@ object MotorDecisao {
                 Decisao(Acao.PASSADA_DO_REI, "defensor fechou infiltracao e ha Moral: side-step + arremesso")
             else Decisao(Acao.FADEAWAY, "defensor recuou, sem Moral p/ Passada: Fadeaway Infiltrado")
         }
-        val d = e.defensorDistanciaM
-        if (d == null || d >= 2f)
-            return Decisao(Acao.INFILTRAR_CARGA_ENTERRADA, "angulo livre: Carga do Tanque empurra e enterra")
-        return Decisao(Acao.PASSAR_LIVRE, "defensor a menos de 2m sem angulo: nao forcar")
+        // Repertorio variado por contexto, sem repetir sempre o mesmo combo.
+        val combo = Repertorio.comboAtaque(e)
+        return Decisao(combo, "repertorio: ${combo.name.lowercase().replace('_', ' ')}")
     }
 }
 
@@ -98,11 +100,8 @@ object MotorAssistido {
         // disparar combo no personagem errado.
         if (e.habilidadePrincipal != "Passada do Rei")
             return Decisao(Acao.AGUARDAR_LEITURA, "assistido: LeBron nao e o ativo, nao disparo")
-        if ((e.moralPassada ?: 0) >= 1300 || e.habilidadePronta)
-            return Decisao(Acao.PASSADA_DO_REI, "assistido: Passada pronta, side-step + arremesso")
-        if (e.anelPerto)
-            return Decisao(Acao.GIRO_TANQUE, "assistido: defensor colado, giro de tanque")
-        return Decisao(Acao.INFILTRAR_CARGA_ENTERRADA,
-            "assistido: janela de ataque, combo Carga de Tanque -> Enterrada")
+        val combo = Repertorio.comboAssistido(e)
+        return Decisao(combo,
+            "assistido: janela de ataque, ${combo.name.lowercase().replace('_', ' ')}")
     }
 }
