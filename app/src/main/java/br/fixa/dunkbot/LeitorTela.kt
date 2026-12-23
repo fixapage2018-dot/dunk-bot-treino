@@ -140,7 +140,8 @@ object LeitorTela {
         // atacando meu anel e azul; defendendo, vermelho (cor vira).
         val azulX: Float = -1f, val azulY: Float = -1f,
         val vermelhoX: Float = -1f, val vermelhoY: Float = -1f,
-        val bolaX: Float = -1f, val bolaY: Float = -1f
+        val bolaX: Float = -1f, val bolaY: Float = -1f,
+        val iconeBolaX: Float = -1f, val iconeBolaY: Float = -1f
     ) { val melhorScore get() = maxOf(scoreHab, scoreCtx) }
 
     // Centroide anterior da bola laranja (quadro paisagem normalizado).
@@ -158,7 +159,8 @@ object LeitorTela {
         val bolaSubindo: Boolean, val anelPerto: Boolean,
         val azulX: Float, val azulY: Float,
         val vermelhoX: Float, val vermelhoY: Float,
-        val bolaX: Float, val bolaY: Float
+        val bolaX: Float, val bolaY: Float,
+        val iconeBolaX: Float, val iconeBolaY: Float
     )
 
     // Componentes por cor+formato (prova offline no video do Fixa):
@@ -221,12 +223,35 @@ object LeitorTela {
             val anterior = bolaYAnterior; bolaYAnterior = bolaY
             anterior != null && anterior - bolaY > 0.045f
         } else { bolaYAnterior = null; false }
+        // Icone de bola: disco azul saturado c/ aro branco acima da cabeca
+        // de quem tem a bola (prova offline analise/icone-bola: ataque
+        // 14/14 quadros seguidos, FP raro; NAO marca oponente e o piscar
+        // de vulneravel nao foi provado a 2fps - nao afrouxa a roubada).
+        val icones = componentes(b) { r, g, bl -> bl > 100 && bl > r + 50 && g in 40..170 && r < 95 }
+            .filter { it[0] in 0.10f..0.84f && it[1] in 0.13f..0.87f &&
+                it[2] in 0.010f..0.030f && it[3] in 0.020f..0.065f && it[4] in 12f..110f }
+            .filter { c ->
+                val cx = (c[0] * b.width).toInt(); val cy = (c[1] * b.height).toInt()
+                val rad = c[2] * b.width / 2f + 2f; var hits = 0; var tot = 0
+                for (a in 0 until 24) {
+                    val x = (cx + rad * kotlin.math.cos(a * Math.PI / 12)).toInt()
+                    val y = (cy + rad * kotlin.math.sin(a * Math.PI / 12)).toInt()
+                    if (x in 0 until b.width && y in 0 until b.height) {
+                        tot++; val cor = b.getPixel(x, y)
+                        if (Color.red(cor) > 165 && Color.green(cor) > 165 && Color.blue(cor) > 165) hits++
+                    }
+                }
+                tot > 0 && hits.toFloat() / tot >= 0.34f
+            }
+            .sortedByDescending { it[4] }
+        val icone = icones.firstOrNull()
         val dist = if (eu != null && op != null)
             kotlin.math.hypot(eu[0] - op[0], eu[1] - op[1]) else 9f
         return Sinais(bolaSubindo, dist < 0.20f,
             eu?.get(0) ?: -1f, eu?.get(1) ?: -1f,
             op?.get(0) ?: -1f, op?.get(1) ?: -1f,
-            bola?.get(0) ?: -1f, bolaY)
+            bola?.get(0) ?: -1f, bolaY,
+            icone?.get(0) ?: -1f, icone?.get(1) ?: -1f)
     }
 
     private fun lerCru(b: Bitmap): LeituraCrua {
@@ -256,7 +281,8 @@ object LeitorTela {
             anelPerto = s.anelPerto,
             azulX = s.azulX, azulY = s.azulY,
             vermelhoX = s.vermelhoX, vermelhoY = s.vermelhoY,
-            bolaX = s.bolaX, bolaY = s.bolaY
+            bolaX = s.bolaX, bolaY = s.bolaY,
+            iconeBolaX = s.iconeBolaX, iconeBolaY = s.iconeBolaY
         )
     }
 
@@ -317,6 +343,8 @@ object LeitorTela {
             x1 >= 0f && x2 >= 0f && kotlin.math.hypot(x1 - x2, y1 - y2) < raio
         val oponentePerto = perto(euX, euY, opX, opY, 0.20f)
         return EstadoJogo(
+            comBola = if (atacando == true && crua.iconeBolaX >= 0f)
+                perto(euX, euY, crua.iconeBolaX, crua.iconeBolaY, 0.17f) else null,
             atacando = atacando,
             habilidadePrincipal = habilidade,
             moralPassada = if (habilidade == "Passada do Rei" && crua.habilidadePronta) 1300 else null,
@@ -333,7 +361,11 @@ object LeitorTela {
             euX = euX, euY = euY, oponenteX = opX, oponenteY = opY,
             bolaX = crua.bolaX, bolaY = crua.bolaY,
             oponentePerto = oponentePerto,
-            bolaPertoDeMim = perto(euX, euY, crua.bolaX, crua.bolaY, 0.16f)
+            bolaPertoDeMim = perto(euX, euY, crua.bolaX, crua.bolaY, 0.16f),
+            iconeBolaX = crua.iconeBolaX, iconeBolaY = crua.iconeBolaY,
+            euComBola = perto(euX, euY, crua.iconeBolaX, crua.iconeBolaY, 0.17f),
+            companheiroComBola = crua.iconeBolaX >= 0f &&
+                !perto(euX, euY, crua.iconeBolaX, crua.iconeBolaY, 0.17f)
         )
     }
 }

@@ -19,6 +19,10 @@ object Botoes {
     val SLOT_2 = Ponto(765, 835)
     val PRINCIPAL_INFERIOR = Ponto(872, 900)   // Arremessar (ataque) / Negacao Absoluta (defesa)
     val SECUNDARIO_INFERIOR = Ponto(765, 925)  // Pedir Passe/Passe (ataque) / Roubada (defesa)
+    // Icon Pass (Fixa ja usa): botoes fixos calibrados no quadro dele
+    // 4055-029 (1200x540): Pass 1 roxo (638,844), Pass 2 amarelo (743,845).
+    val PASSE_1 = Ponto(638, 844)
+    val PASSE_2 = Ponto(743, 845)
 
     /**
      * Movimento de joystick por acao (v3): direcao normalizada (dx, dy em -1..1,
@@ -75,7 +79,7 @@ object Botoes {
         // Slots exatos de Carga/Enterrada variam por contexto: ajustar apos calibracao ao vivo.
         // Pesquisa lote C: Carga de Tanque -> Com uma Mao (stun -> enterra).
         Acao.INFILTRAR_CARGA_ENTERRADA -> listOf(SLOT_3 to 450L, SLOT_1 to 300L, PRINCIPAL_INFERIOR to 600L)
-        Acao.PASSAR_LIVRE -> listOf(SECUNDARIO_INFERIOR to 400L)
+        Acao.PASSAR_LIVRE -> listOf(PASSE_1 to 400L) // Icon Pass fixo, sem adivinhar quem e quem
         Acao.PASSADA_DO_REI -> listOf(HABILIDADE_PRINCIPAL to 700L)
         Acao.FADEAWAY -> listOf(SLOT_4 to 700L)
         Acao.CONCENTRADO_3 -> listOf(SLOT_2 to 700L)
@@ -102,6 +106,7 @@ object Botoes {
 
     /** Variantes de combo tipo player real (tempos base; servico varia +-25%). */
     fun sequenciaCombo(acao: Acao, variante: Int): List<Pair<Ponto, Long>> = when (acao) {
+        Acao.PASSAR_LIVRE -> sequenciaPasse(variante)
         Acao.INFILTRAR_CARGA_ENTERRADA -> when (variante % 3) {
             0 -> listOf(SLOT_3 to 450L, SLOT_1 to 300L, PRINCIPAL_INFERIOR to 600L) // Carga -> Com uma Mao
             1 -> listOf(SLOT_3 to 380L, SLOT_4 to 420L, PRINCIPAL_INFERIOR to 600L) // Carga de Giro -> Enterrada
@@ -118,4 +123,8 @@ object Botoes {
         else listOf(SLOT_1 to 250L, SLOT_4 to 650L)
         else -> sequencia(acao)
     }
+
+    /** Passe Icon Pass alternando companheiro fixo 1/2 por variante. */
+    fun sequenciaPasse(variante: Int): List<Pair<Ponto, Long>> =
+        listOf((if (variante % 2 == 0) PASSE_1 else PASSE_2) to 400L)
 }

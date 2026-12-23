@@ -29,7 +29,12 @@ data class EstadoJogo(
     val oponenteX: Float = -1f, val oponenteY: Float = -1f,
     val bolaX: Float = -1f, val bolaY: Float = -1f,
     val oponentePerto: Boolean = false,     // centroide do anel oposto perto do meu
-    val bolaPertoDeMim: Boolean = false
+    val bolaPertoDeMim: Boolean = false,
+    // Icone de bola azul c/ aro branco acima da cabeca (prova offline:
+    // sequencia de ataque 14/14 quadros; nao marca oponente). -1 = nao vi.
+    val iconeBolaX: Float = -1f, val iconeBolaY: Float = -1f,
+    val euComBola: Boolean = false,        // icone colado acima do meu anel
+    val companheiroComBola: Boolean = false // icone visto longe de mim
 ) {
     /** O que o bot enxerga, pro overlay: eu/oponente/bola ou nao viu. */
     fun resumoEntidades(): String {
@@ -37,7 +42,8 @@ data class EstadoJogo(
             if (x < 0f) "nao vi" else "(%.2f,%.2f)".format(x, y)
         return "vejo eu ${pos(euX, euY)} oponente ${pos(oponenteX, oponenteY)}" +
             (if (oponentePerto) " PERTO" else "") +
-            " bola ${pos(bolaX, bolaY)}" + (if (bolaPertoDeMim) " comigo/perto" else "")
+            " icone-bola ${pos(iconeBolaX, iconeBolaY)}" +
+            (if (euComBola) " EU COM BOLA" else if (companheiroComBola) " companheiro com bola" else "")
     }
 }
 
