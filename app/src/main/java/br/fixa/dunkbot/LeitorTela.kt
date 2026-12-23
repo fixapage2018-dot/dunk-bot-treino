@@ -73,6 +73,7 @@ object LeitorTela {
         ultimoAtacando = null; quadrosSemContexto = 99
         ultimaHabilidade = null; quadrosSemHabilidade = 99
         bolaYAnterior = null
+        euAnteriorX = -1f; euAnteriorY = -1f; quadrosSemEu = 99
     }
 
     /** Mascara branca da caixa, amostrada na resolucao do template (1200x540). */
@@ -146,6 +147,9 @@ object LeitorTela {
 
     // Centroide anterior da bola laranja (quadro paisagem normalizado).
     private var bolaYAnterior: Float? = null
+    // Continuidade do anel: visto ha poucos quadros mantem 'eu'
+    private var euAnteriorX = -1f; private var euAnteriorY = -1f
+    private var quadrosSemEu = 99
 
     /**
      * Sinais de janela por cor, amostrados (barato pro Helio G99):
@@ -201,13 +205,52 @@ object LeitorTela {
     }
 
     private fun sinaisJanela(b: Bitmap): Sinais {
-        // Anel do controlado: ciano vivo, achatado, na regiao da quadra.
-        val aneis = componentes(b) { r, g, bl -> g > 170 && bl > 190 && r < 110 }
-            .filter { it[0] in 0.06f..0.94f && it[1] in 0.16f..0.95f &&
-                it[2] in 0.013f..0.08f && it[3] in 0.009f..0.075f &&
-                it[2] / maxOf(it[3], 0.001f) in 1.6f..5.0f && it[4] >= 4f }
-            .sortedByDescending { it[4] }
-        val eu = aneis.firstOrNull()
+        // Anel do controlado (calibrado nos prints 13:02 do Fixa): a cor
+        // real e AZUL (0,133,216), nao ciano vivo - o limiar antigo
+        // g>170 rejeitava o anel visivel. Em outra quadra ele funde com a
+        // linha ciano e vira 2 fragmentos finos (h=0,004) nos pes, que o
+        // filtro de altura antigo tambem rejeitava. Duas mascaras
+        // separadas + fusao de fragmentos alinhados em y.
+        fun fragmentos(teste: (Int, Int, Int) -> Boolean) = componentes(b, teste)
+            .filter { it[0] in 0.06f..0.94f && it[1] in 0.20f..0.95f &&
+                it[2] in 0.006f..0.09f && it[3] in 0.003f..0.075f &&
+                it[2] / maxOf(it[3], 0.001f) >= 1.4f && it[4] >= 3f &&
+                !(it[0] > 0.86f && it[1] < 0.55f) && // botoes HUD direita
+                !(it[0] < 0.43f && it[1] < 0.82f) }   // overlay na captura
+        val frags = fragmentos { r, g, bl -> g > 170 && bl > 190 && r < 110 } +
+            fragmentos { r, g, bl -> bl > 170 && g in 90..195 && r < 70 && bl > g + 25 }
+        // Candidatos: fragmento forte sozinho ou par alinhado (2 pes do anel)
+        data class Cand(val x: Float, val y: Float, val score: Float)
+        val cands = mutableListOf<Cand>()
+        for (c in frags) if (c[4] >= 8f) cands.add(Cand(c[0], c[1], c[4]))
+        for (i in frags.indices) for (j in i + 1 until frags.size) {
+            val a = frags[i]; val c = frags[j]
+            // >2 fragmentos alinhados = linha da quadra, nao anel
+            if (kotlin.math.abs(a[1] - c[1]) <= 0.02f &&
+                kotlin.math.abs(a[0] - c[0]) in 0.03f..0.14f &&
+                frags.count { kotlin.math.abs(it[1] - a[1]) <= 0.02f } <= 2) {
+                val n = a[4] + c[4]
+                cands.add(Cand((a[0] * a[4] + c[0] * c[4]) / n,
+                    (a[1] * a[4] + c[1] * c[4]) / n, n * 1.5f))
+            }
+        }
+        // Score: tamanho + posicao baixa (pes) + continuidade (perto do
+        // anel do quadro anterior vence linha de quadra/HUD distante).
+        val melhor = cands.maxByOrNull { c ->
+            var sc = c.score * (0.6f + c.y)
+            if (euAnteriorX >= 0f) {
+                val d = kotlin.math.hypot(c.x - euAnteriorX, c.y - euAnteriorY)
+                if (d < 0.18f) sc *= 2.5f
+            }
+            sc
+        }
+        val eu: FloatArray? = if (melhor != null) {
+            euAnteriorX = melhor.x; euAnteriorY = melhor.y; quadrosSemEu = 0
+            floatArrayOf(melhor.x, melhor.y)
+        } else if (euAnteriorX >= 0f && quadrosSemEu < 6) {
+            quadrosSemEu++
+            floatArrayOf(euAnteriorX, euAnteriorY) // continuidade, nao cegueira
+        } else { euAnteriorX = -1f; euAnteriorY = -1f; null }
         // Oponente: marcador vermelho vivo mais perto de mim (sem eu, nao
         // afirmo oponente: cor vermelha sozinha e a quadra inteira).
         val vermelhos = if (eu == null) emptyList() else
@@ -228,7 +271,7 @@ object LeitorTela {
         // 14/14 quadros seguidos, FP raro; NAO marca oponente e o piscar
         // de vulneravel nao foi provado a 2fps - nao afrouxa a roubada).
         val icones = componentes(b) { r, g, bl -> bl > 100 && bl > r + 50 && g in 40..170 && r < 95 }
-            .filter { it[0] in 0.10f..0.84f && it[1] in 0.13f..0.87f &&
+            .filter { it[0] in 0.10f..0.84f && it[1] in 0.16f..0.68f &&
                 it[2] in 0.010f..0.030f && it[3] in 0.020f..0.065f && it[4] in 12f..110f }
             .filter { c ->
                 val cx = (c[0] * b.width).toInt(); val cy = (c[1] * b.height).toInt()
@@ -241,7 +284,7 @@ object LeitorTela {
                         if (Color.red(cor) > 165 && Color.green(cor) > 165 && Color.blue(cor) > 165) hits++
                     }
                 }
-                tot > 0 && hits.toFloat() / tot >= 0.34f
+                tot > 0 && hits.toFloat() / tot >= 0.45f
             }
             .sortedByDescending { it[4] }
         val icone = icones.firstOrNull()
