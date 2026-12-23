@@ -46,7 +46,12 @@ object Botoes {
             Movimento(if (defesaParaDireita) 0.7f else -0.7f, 0.1f, 400L)
         // Toco: passo curto em direcao a cesta antes de pular.
         Acao.NEGACAO_ABSOLUTA -> Movimento(0f, -0.6f, 300L)
-        Acao.CONCENTRADO_3, Acao.AGUARDAR_LEITURA -> null
+        // Concentrado 3: micro-ajuste pra ficar aberto, nunca estatua.
+        Acao.CONCENTRADO_3 -> Movimento(if (defesaParaDireita) 0.5f else -0.5f, 0.3f, 350L)
+        // Esperando leitura: vai-e-volta curto. NUNCA parado - o jogo pune
+        // inatividade/queda, atacando ou defendendo.
+        Acao.AGUARDAR_LEITURA ->
+            Movimento(if (defesaParaDireita) 0.6f else -0.6f, 0f, 400L)
     }
 
     /** Sequencia de toques (slot, esperaMsDepois) para executar cada acao. */
