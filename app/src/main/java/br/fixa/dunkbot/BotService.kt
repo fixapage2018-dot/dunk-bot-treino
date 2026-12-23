@@ -64,6 +64,8 @@ class BotService : Service() {
     // de leitura - o personagem nunca fica parado (punicao por inatividade).
     @Volatile private var ultimoMovDx = 0.6f
     @Volatile private var ultimoMovDy = 0f
+    private var ultimaVerificacaoTela = 0L
+    @Volatile private var ultimoQuadroMs = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -108,10 +110,13 @@ class BotService : Service() {
             @Suppress("DEPRECATION")
             (getSystemService(Context.WINDOW_SERVICE) as WindowManager)
                 .defaultDisplay.getRealMetrics(metricas)
+            // Captura nas dimensoes REAIS da tela, sem trocar largura/altura.
+            // O bot e iniciado com o celular em retrato (1080x2400); forcar
+            // 2400x1080 aqui fazia o espelho vir encaixotado/rotacionado e os
+            // templates de HUD nunca casavam ("nao ta detectando nada").
+            // Quando o jogo gira pra paisagem, o laco redimensiona a captura.
             largura = metricas.widthPixels; altura = metricas.heightPixels
-            // Em paisagem o jogo roda 2400x1080 no Redmi do Fixa.
-            if (altura > largura) { val t = largura; largura = altura; altura = t }
-            if (largura <= 0 || altura <= 0) { largura = 2400; altura = 1080 }
+            if (largura <= 0 || altura <= 0) { largura = 1080; altura = 2400 }
 
             leitor = ImageReader.newInstance(largura, altura, PixelFormat.RGBA_8888, 2)
             telaVirtual = proj.createVirtualDisplay(
@@ -129,9 +134,43 @@ class BotService : Service() {
         return START_NOT_STICKY
     }
 
+    /**
+     * Se a tela girou (retrato -> jogo em paisagem), redimensiona a captura
+     * pras dimensoes reais novas. Sem isso o quadro fica no formato antigo
+     * e a leitura de HUD nao casa nunca.
+     */
+    private fun verificarRotacao() {
+        val agora = System.currentTimeMillis()
+        if (agora - ultimaVerificacaoTela < 800) return
+        ultimaVerificacaoTela = agora
+        try {
+            val metricas = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            (getSystemService(Context.WINDOW_SERVICE) as WindowManager)
+                .defaultDisplay.getRealMetrics(metricas)
+            val novaLargura = metricas.widthPixels
+            val novaAltura = metricas.heightPixels
+            if (novaLargura <= 0 || novaAltura <= 0) return
+            if (novaLargura == largura && novaAltura == altura) return
+            val novoLeitor = ImageReader.newInstance(
+                novaLargura, novaAltura, PixelFormat.RGBA_8888, 2)
+            val vd = telaVirtual ?: run { novoLeitor.close(); return }
+            vd.resize(novaLargura, novaAltura, metricas.densityDpi)
+            vd.setSurface(novoLeitor.surface)
+            val antigo = leitor
+            leitor = novoLeitor
+            largura = novaLargura; altura = novaAltura
+            try { antigo?.close() } catch (_: Throwable) {}
+            LeitorTela.reiniciar()
+        } catch (e: Throwable) {
+            RegistroErro.registrar(this, "BotService.verificarRotacao", e)
+        }
+    }
+
     private fun laco() {
         while (ativo) {
             try {
+                verificarRotacao()
                 val imagem = leitor?.acquireLatestImage()
                 if (imagem != null) {
                     var bitmap: Bitmap? = null
@@ -150,11 +189,19 @@ class BotService : Service() {
                     quadro = if (larguraReal != largura)
                         Bitmap.createBitmap(bitmap, 0, 0, largura, altura) else bitmap
 
+                    ultimoQuadroMs = System.currentTimeMillis()
                     val estado = LeitorTela.ler(quadro)
                     val decisao = MotorDecisao.decidir(estado)
-                    val ctx = when (estado.atacando) { true -> "ATAQUE"; false -> "DEFESA"; null -> "?" }
+                    val ctx = when (estado.atacando) { true -> "ATAQUE"; false -> "DEFESA"; null -> "sem leitura" }
                     val hab = estado.habilidadePrincipal ?: "-"
-                    handler.post { textoDecisao?.text = "TREINO $ctx | $hab: ${decisao.acao}\n${decisao.motivo}" }
+                    // Diagnostico no overlay: quadro real, scores dos templates
+                    // e se o servico de toques esta conectado/gesticulando.
+                    val diag = "quadro ${estado.quadroLargura}x${estado.quadroAltura}" +
+                        " hab %.2f ctx %.2f".format(estado.scoreHabilidade, estado.scoreContexto) +
+                        " | toques ${if (ToqueService.instancia != null) "SIM" else "NAO"}" +
+                        " gesto ${ToqueService.estadoGesto()}"
+                    handler.post { textoDecisao?.text =
+                        "TREINO $ctx | $hab: ${decisao.acao}\n${decisao.motivo}\n$diag" }
 
                     val agora = System.currentTimeMillis()
                     val toques = ToqueService.instancia
@@ -175,7 +222,7 @@ class BotService : Service() {
                     // inatividade/queda. Raio ~9% da largura da tela.
                     val mov = Botoes.movimento(decisao.acao, defesaParaDireita)
                     if (mov != null) { ultimoMovDx = mov.dx; ultimoMovDy = mov.dy }
-                    val raio = largura * 0.09f
+                    val raio = minOf(largura, altura) * 0.13f
                     toques?.manterJoystick(ultimoMovDx * raio, ultimoMovDy * raio, largura, altura)
 
                     // Toques de botao/combo com tempo variando leve (cooldown
@@ -209,8 +256,18 @@ class BotService : Service() {
                         try { bitmap?.recycle() } catch (_: Throwable) {}
                     }
                 } else {
-                    // Sem quadro novo: mantem o dedo segurado na ultima direcao.
-                    val raio = largura * 0.09f
+                    // Sem quadro novo: mantem o dedo segurado na ultima direcao
+                    // e avisa no overlay se a captura parou de entregar quadro.
+                    if (ultimoQuadroMs > 0 &&
+                        System.currentTimeMillis() - ultimoQuadroMs > 2000) {
+                        val diag = "sem quadro ha " +
+                            "${(System.currentTimeMillis() - ultimoQuadroMs) / 1000}s" +
+                            " | captura ${largura}x${altura}" +
+                            " | toques ${if (ToqueService.instancia != null) "SIM" else "NAO"}" +
+                            " gesto ${ToqueService.estadoGesto()}"
+                        handler.post { textoDecisao?.text = "TREINO sem leitura\n" + diag }
+                    }
+                    val raio = minOf(largura, altura) * 0.13f
                     ToqueService.instancia?.manterJoystick(
                         ultimoMovDx * raio, ultimoMovDy * raio, largura, altura)
                 }
@@ -222,7 +279,7 @@ class BotService : Service() {
                 handler.post { textoDecisao?.text = "TREINO: erro de leitura (${e.javaClass.simpleName})" }
                 // Mesmo com erro de leitura, o dedo continua segurado se
                 // mexendo (a cadeia de segmentos roda no ToqueService).
-                val raio = largura * 0.09f
+                val raio = minOf(largura, altura) * 0.13f
                 ToqueService.instancia?.manterJoystick(
                     ultimoMovDx * raio, ultimoMovDy * raio, largura, altura)
                 Thread.sleep(300)
