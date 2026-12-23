@@ -200,7 +200,7 @@ class ToqueService : AccessibilityService() {
         }, 80L)
     }
 
-    private val callback = object : GestureDescription.GestureResultCallback() {
+    private val callback = object : GestureResultCallback() {
         override fun onCompleted(gestureDescription: GestureDescription) {
             synchronized(trava) {
                 segmentoEmAndamento = false
