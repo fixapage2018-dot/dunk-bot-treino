@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
+import android.media.projection.MediaProjectionConfig
+import android.os.Build
 import android.net.Uri
 import android.os.Bundle
 import android.os.PowerManager
@@ -30,7 +32,8 @@ class MainActivity : Activity() {
             text = "DunkBot Treino\n\nBot de estudo para o treino contra bot do Dunk City Dynasty (LeBron base).\n" +
                 "Ele le a tela, mostra a decisao no overlay e toca nos botoes. Botao PARAR sempre visivel.\n\n" +
                 "Passo 1: permitir sobreposicao.\nPasso 2: ativar acessibilidade 'DunkBot Treino - toques'.\n" +
-                "Passo 3: iniciar e aceitar a captura de tela.\nPasso 4: abrir o jogo no treino contra bot."
+                "Passo 3: com o celular DEITADO (paisagem), iniciar e aceitar a captura da tela inteira.\n" +
+                "Passo 4: abrir o jogo no treino contra bot. Nao use gravador de tela junto: ele disputa a captura e o bot fica cego."
             textSize = 14f
         })
         layout.addView(Button(this).apply {
@@ -162,7 +165,14 @@ class MainActivity : Activity() {
         }
         try {
             val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            startActivityForResult(mpm.createScreenCaptureIntent(), pedidoCaptura)
+            // Android 14: forca captura da TELA INTEIRA. Sem isso o sistema
+            // oferece "um app so" e, se escolher o app errado, o bot fica
+            // cego no jogo ("sem quadro") mesmo com tudo ligado.
+            val pedido = if (Build.VERSION.SDK_INT >= 34)
+                mpm.createScreenCaptureIntent(
+                    MediaProjectionConfig.createConfigForDefaultDisplay())
+            else mpm.createScreenCaptureIntent()
+            startActivityForResult(pedido, pedidoCaptura)
         } catch (e: Throwable) {
             RegistroErro.registrar(this, "MainActivity.iniciar", e)
             Toast.makeText(this, "Erro ao iniciar: ${e.javaClass.simpleName}", Toast.LENGTH_LONG).show()

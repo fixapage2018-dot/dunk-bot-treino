@@ -75,6 +75,13 @@ class BotService : Service() {
     private var densidade = 440
     private var ultimaRecuperacaoMs = 0L
     private var recuperacoes = 0
+    // Diagnostico da captura: quantos quadros o listener viu e quantos o
+    // laco conseguiu pegar. Listener 0 = espelho nao entrega (rotacao/
+    // outro gravador); listener >0 e quadros 0 = leitor travado.
+    @Volatile private var disparosListener = 0L
+    @Volatile private var quadrosPegos = 0L
+    private var fioCaptura: android.os.HandlerThread? = null
+    private var handlerCaptura: Handler? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -125,12 +132,22 @@ class BotService : Service() {
             // templates de HUD nunca casavam ("nao ta detectando nada").
             // Quando o jogo gira pra paisagem, o laco redimensiona a captura.
             largura = metricas.widthPixels; altura = metricas.heightPixels
-            if (largura <= 0 || altura <= 0) { largura = 1080; altura = 2400 }
-            capturaLargura = largura; capturaAltura = altura
+            if (largura <= 0 || altura <= 0) { largura = 2400; altura = 1080 }
+            // RAIZ DO "sem quadro": a captura NASCE em paisagem, metade da
+            // resolucao (1200x540 = resolucao dos templates), igual ao jogo.
+            // Nascendo em retrato (celular em pe ao iniciar) o espelho nunca
+            // entregou quadro no jogo em paisagem. A tela de preparo tambem
+            // virou paisagem pra consentimento e nascimento combinarem.
+            val (capL, capA) = CapturaDimensoes.calcular(largura, altura)
+            capturaLargura = capL; capturaAltura = capA
             densidade = metricas.densityDpi
             ultimoQuadroMs = System.currentTimeMillis()
+            disparosListener = 0; quadrosPegos = 0; recuperacoes = 0
 
-            leitor = ImageReader.newInstance(capturaLargura, capturaAltura, PixelFormat.RGBA_8888, 3)
+            leitor = novoLeitor()
+            // Android 14: UMA VirtualDisplay por MediaProjection. Criar a
+            // segunda com a mesma projecao lanca SecurityException - o
+            // watchdog antigo fazia isso e destruia a captura pra sempre.
             telaVirtual = proj.createVirtualDisplay(
                 "DunkBotTreino", capturaLargura, capturaAltura, densidade,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, leitor?.surface, null, null
@@ -182,37 +199,40 @@ class BotService : Service() {
         }
     }
 
+    /** ImageReader novo com listener contador (diagnostico no overlay). */
+    private fun novoLeitor(): ImageReader {
+        if (fioCaptura == null) {
+            fioCaptura = android.os.HandlerThread("dunkbot-captura").apply { start() }
+            handlerCaptura = Handler(fioCaptura!!.looper)
+        }
+        val r = ImageReader.newInstance(
+            capturaLargura, capturaAltura, PixelFormat.RGBA_8888, 3)
+        r.setOnImageAvailableListener({ disparosListener++ }, handlerCaptura)
+        return r
+    }
+
     /**
-     * Watchdog da captura: >2s sem quadro, troca a surface por um
-     * ImageReader novo (mesmas dimensoes); se insistir, recria o
-     * VirtualDisplay. Sem quadro nao ha deteccao nem assistido.
+     * Watchdog da captura: >2s sem quadro, troca SO a surface por um
+     * ImageReader novo (mesmas dimensoes). NUNCA libera/recria a
+     * VirtualDisplay: no Android 14 a projecao so cria UMA; recriar
+     * lancava excecao depois de liberar a boa e matava a captura.
+     * Se mesmo assim nao vier quadro, o overlay mostra a causa provavel.
      */
     private fun recuperarCapturaSeTravou() {
         val agora = System.currentTimeMillis()
         if (ultimoQuadroMs == 0L || agora - ultimoQuadroMs < 2000) return
         if (agora - ultimaRecuperacaoMs < 3000) return
+        if (recuperacoes >= 4) return // nao adianta insistir: causa no overlay
         ultimaRecuperacaoMs = agora
         recuperacoes++
         try {
-            val novoLeitor = ImageReader.newInstance(
-                capturaLargura, capturaAltura, PixelFormat.RGBA_8888, 3)
-            val vd = telaVirtual
-            if (vd != null && recuperacoes % 2 == 1) {
-                vd.setSurface(novoLeitor.surface)
-                val antigo = leitor; leitor = novoLeitor
-                try { antigo?.close() } catch (_: Throwable) {}
-            } else {
-                val proj = projecao ?: run { novoLeitor.close(); return }
-                try { telaVirtual?.release() } catch (_: Throwable) {}
-                telaVirtual = proj.createVirtualDisplay(
-                    "DunkBotTreino", capturaLargura, capturaAltura, densidade,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                    novoLeitor.surface, null, null)
-                val antigo = leitor; leitor = novoLeitor
-                try { antigo?.close() } catch (_: Throwable) {}
-            }
+            val vd = telaVirtual ?: return
+            val novo = novoLeitor()
+            vd.setSurface(novo.surface)
+            val antigo = leitor; leitor = novo
+            try { antigo?.close() } catch (_: Throwable) {}
             RegistroErro.registrar(this, "BotService.recuperarCaptura",
-                IllegalStateException("sem quadro, recuperacao $recuperacoes"))
+                IllegalStateException("sem quadro, troca de leitor $recuperacoes"))
         } catch (e: Throwable) {
             RegistroErro.registrar(this, "BotService.recuperarCaptura", e)
         }
@@ -241,7 +261,7 @@ class BotService : Service() {
                     quadro = if (larguraReal != capturaLargura)
                         Bitmap.createBitmap(bitmap, 0, 0, capturaLargura, capturaAltura) else bitmap
 
-                    ultimoQuadroMs = System.currentTimeMillis()
+                    ultimoQuadroMs = System.currentTimeMillis(); quadrosPegos++
                     val estado = LeitorTela.ler(quadro)
                     val decisao = if (modo == ModoBot.ASSISTIDO)
                         MotorAssistido.decidir(estado) else MotorDecisao.decidir(estado)
@@ -249,7 +269,7 @@ class BotService : Service() {
                     val hab = estado.habilidadePrincipal ?: "-"
                     // Diagnostico no overlay: quadro real, scores dos templates
                     // e se o servico de toques esta conectado/gesticulando.
-                    val diag = "quadro ${estado.quadroLargura}x${estado.quadroAltura}" +
+                    val diag = "quadro ${estado.quadroLargura}x${estado.quadroAltura} total $quadrosPegos" +
                         " hab %.2f ctx %.2f".format(estado.scoreHabilidade, estado.scoreContexto) +
                         " | toques ${if (ToqueService.instancia != null) "SIM" else "NAO"}" +
                         " gesto ${ToqueService.estadoGesto()}"
@@ -338,11 +358,21 @@ class BotService : Service() {
                     recuperarCapturaSeTravou()
                     if (ultimoQuadroMs > 0 &&
                         System.currentTimeMillis() - ultimoQuadroMs > 2000) {
+                        val causa = when {
+                            disparosListener == 0L ->
+                                "espelho nao entrega: feche o gravador de tela, " +
+                                "pare o bot e inicie deitado (paisagem)"
+                            quadrosPegos == 0L ->
+                                "quadro chega mas nao le: pare e inicie o bot de novo"
+                            else -> "captura parou no meio: pare e inicie o bot"
+                        }
                         val diag = "sem quadro ha " +
                             "${(System.currentTimeMillis() - ultimoQuadroMs) / 1000}s" +
                             " | captura ${capturaLargura}x${capturaAltura} rec $recuperacoes" +
+                            " listener $disparosListener pegos $quadrosPegos" +
+                            " tela ${largura}x${altura}" +
                             " | toques ${if (ToqueService.instancia != null) "SIM" else "NAO"}" +
-                            " gesto ${ToqueService.estadoGesto()}"
+                            " gesto ${ToqueService.estadoGesto()}\n" + causa
                         handler.post { textoDecisao?.text = "TREINO sem leitura\n" + diag }
                     }
                     val raio = minOf(largura, altura) * 0.13f
@@ -494,6 +524,8 @@ class BotService : Service() {
         projecao = null
         try { leitor?.close() } catch (_: Throwable) {}
         leitor = null
+        try { fioCaptura?.quitSafely() } catch (_: Throwable) {}
+        fioCaptura = null; handlerCaptura = null
         try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Throwable) {}
         try { stopSelf() } catch (_: Throwable) {}
     }
