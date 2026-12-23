@@ -1,0 +1,35 @@
+package br.fixa.dunkbot
+
+/**
+ * Coordenadas normalizadas (0..1000) dos slots do HUD, calibradas nos videos do Fixa
+ * (2400x1080, Redmi Note 13 Pro 4G). Os rotulos mudam por contexto/personagem;
+ * os slots numerados 1..5 ficam no arco direito.
+ * Confirmados no mapa: Passada do Rei (876,372), Arremessar (872,855), joystick (216,733).
+ * Demais slots estimados dos quadros de treino - conferir no primeiro teste ao vivo.
+ */
+object Botoes {
+    data class Ponto(val x1000: Int, val y1000: Int) {
+        fun px(largura: Int, altura: Int) = Pair(x1000 * largura / 1000f, y1000 * altura / 1000f)
+    }
+    val JOYSTICK = Ponto(216, 733)
+    val HABILIDADE_PRINCIPAL = Ponto(876, 372) // Passada do Rei / 3 Pontos Nobre / Rebote Motivado
+    val SLOT_4 = Ponto(885, 545)
+    val SLOT_3 = Ponto(805, 625)
+    val SLOT_1 = Ponto(885, 760)               // Arrancada fica acima deste slot
+    val SLOT_2 = Ponto(765, 835)
+    val PRINCIPAL_INFERIOR = Ponto(872, 900)   // Arremessar (ataque) / Negacao Absoluta (defesa)
+    val SECUNDARIO_INFERIOR = Ponto(765, 925)  // Pedir Passe/Passe (ataque) / Roubada (defesa)
+
+    /** Sequencia de toques (slot, esperaMsDepois) para executar cada acao. */
+    fun sequencia(acao: Acao): List<Pair<Ponto, Long>> = when (acao) {
+        // Combo principal do video oficial: Carga do Tanque -> entrar -> enterrar.
+        // Slots exatos de Carga/Enterrada variam por contexto: ajustar apos calibracao ao vivo.
+        Acao.INFILTRAR_CARGA_ENTERRADA -> listOf(SLOT_3 to 450L, PRINCIPAL_INFERIOR to 600L)
+        Acao.PASSAR_LIVRE -> listOf(SECUNDARIO_INFERIOR to 400L)
+        Acao.PASSADA_DO_REI -> listOf(HABILIDADE_PRINCIPAL to 700L)
+        Acao.FADEAWAY -> listOf(SLOT_4 to 700L)
+        Acao.CONCENTRADO_3 -> listOf(SLOT_2 to 700L)
+        Acao.NEGACAO_ABSOLUTA -> listOf(PRINCIPAL_INFERIOR to 500L)
+        Acao.ESPACAR_SEM_BOLA, Acao.DEFENDER_POSICAO, Acao.AGUARDAR_LEITURA -> emptyList()
+    }
+}
