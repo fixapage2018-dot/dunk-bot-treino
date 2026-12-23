@@ -83,6 +83,7 @@ class BotService : Service() {
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, leitor?.surface, null, null
         )
         mostrarOverlay()
+        LeitorTela.reiniciar()
         ativo = true; rodando = true
         executor.execute { laco() }
         return START_NOT_STICKY
@@ -104,7 +105,9 @@ class BotService : Service() {
 
                     val estado = LeitorTela.ler(quadro)
                     val decisao = MotorDecisao.decidir(estado)
-                    handler.post { textoDecisao?.text = "TREINO: ${decisao.acao}\n${decisao.motivo}" }
+                    val ctx = when (estado.atacando) { true -> "ATAQUE"; false -> "DEFESA"; null -> "?" }
+                    val hab = estado.habilidadePrincipal ?: "-"
+                    handler.post { textoDecisao?.text = "TREINO $ctx | $hab: ${decisao.acao}\n${decisao.motivo}" }
 
                     val agora = System.currentTimeMillis()
                     val toques = ToqueService.instancia
