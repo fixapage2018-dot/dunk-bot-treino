@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DunkBot Treino</string>
+    <string name="acessibilidade_descricao">Permite ao DunkBot Treino tocar nos botoes do jogo durante o treino contra bot, com botao PARAR sempre visivel.</string>
+</resources>
