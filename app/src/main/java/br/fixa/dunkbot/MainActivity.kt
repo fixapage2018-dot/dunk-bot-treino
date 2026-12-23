@@ -10,6 +10,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 
@@ -23,13 +24,13 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 48, 48, 48) }
+        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 24, 32, 24) }
         layout.addView(TextView(this).apply {
             text = "DunkBot Treino\n\nBot de estudo para o treino contra bot do Dunk City Dynasty (LeBron base).\n" +
                 "Ele le a tela, mostra a decisao no overlay e toca nos botoes. Botao PARAR sempre visivel.\n\n" +
                 "Passo 1: permitir sobreposicao.\nPasso 2: ativar acessibilidade 'DunkBot Treino - toques'.\n" +
                 "Passo 3: iniciar e aceitar a captura de tela.\nPasso 4: abrir o jogo no treino contra bot."
-            textSize = 16f
+            textSize = 14f
         })
         layout.addView(Button(this).apply {
             text = "1) Permitir sobreposicao"
@@ -41,7 +42,7 @@ class MainActivity : Activity() {
             text = "2) Ativar acessibilidade (toques)"
             setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         })
-        diagnostico = TextView(this).apply { textSize = 15f; setPadding(0, 32, 0, 16) }
+        diagnostico = TextView(this).apply { textSize = 14f; setPadding(0, 20, 0, 12) }
         layout.addView(diagnostico)
         layout.addView(Button(this).apply {
             text = "2b) Liberar inicio automatico (Xiaomi/HyperOS)"
@@ -55,7 +56,13 @@ class MainActivity : Activity() {
             text = "3) Iniciar bot de treino"
             setOnClickListener { iniciar() }
         })
-        setContentView(layout)
+        // v6: tela rolavel - diagnostico e botoes 2b/2c/3 nao podem ficar
+        // fora da tela (em paisagem a altura e curta).
+        val rolagem = ScrollView(this).apply {
+            isFillViewport = true
+            addView(layout)
+        }
+        setContentView(rolagem)
     }
 
     override fun onResume() { super.onResume(); atualizarDiagnostico() }
@@ -73,7 +80,7 @@ class MainActivity : Activity() {
         val conectado = ToqueService.instancia != null
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         val bateriaLivre = pm.isIgnoringBatteryOptimizations(packageName)
-        diagnostico?.text = "DIAGNOSTICO v5\n" +
+        diagnostico?.text = "DIAGNOSTICO v6\n" +
             "Acessibilidade ligada nas configuracoes: " + (if (ligada) "SIM" else "NAO") + "\n" +
             "Servico de toques conectado: " + (if (conectado) "SIM" else "NAO") + "\n" +
             "Bateria sem restricoes: " + (if (bateriaLivre) "SIM" else "NAO") + "\n" +
