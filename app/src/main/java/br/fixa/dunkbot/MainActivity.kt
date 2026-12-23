@@ -6,6 +6,7 @@ import android.content.Intent
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Button
 import android.widget.LinearLayout
@@ -18,6 +19,7 @@ import android.widget.Toast
  */
 class MainActivity : Activity() {
     private val pedidoCaptura = 42
+    private var diagnostico: TextView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -39,11 +41,71 @@ class MainActivity : Activity() {
             text = "2) Ativar acessibilidade (toques)"
             setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         })
+        diagnostico = TextView(this).apply { textSize = 15f; setPadding(0, 32, 0, 16) }
+        layout.addView(diagnostico)
+        layout.addView(Button(this).apply {
+            text = "2b) Liberar inicio automatico (Xiaomi/HyperOS)"
+            setOnClickListener { abrirInicioAutomatico() }
+        })
+        layout.addView(Button(this).apply {
+            text = "2c) Bateria sem restricoes"
+            setOnClickListener { pedirBateriaSemRestricoes() }
+        })
         layout.addView(Button(this).apply {
             text = "3) Iniciar bot de treino"
             setOnClickListener { iniciar() }
         })
         setContentView(layout)
+    }
+
+    override fun onResume() { super.onResume(); atualizarDiagnostico() }
+
+    private fun acessibilidadeLigadaNasConfiguracoes(): Boolean {
+        val ligados = Settings.Secure.getString(
+            contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
+        val meu = "$packageName/${ToqueService::class.java.name}"
+        val curto = "$packageName/.ToqueService"
+        return ligados.split(':').any { it.equals(meu, true) || it.equals(curto, true) }
+    }
+
+    private fun atualizarDiagnostico() {
+        val ligada = acessibilidadeLigadaNasConfiguracoes()
+        val conectado = ToqueService.instancia != null
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val bateriaLivre = pm.isIgnoringBatteryOptimizations(packageName)
+        diagnostico?.text = "DIAGNOSTICO v5\n" +
+            "Acessibilidade ligada nas configuracoes: " + (if (ligada) "SIM" else "NAO") + "\n" +
+            "Servico de toques conectado: " + (if (conectado) "SIM" else "NAO") + "\n" +
+            "Bateria sem restricoes: " + (if (bateriaLivre) "SIM" else "NAO") + "\n" +
+            "Sobreposicao permitida: " + (if (Settings.canDrawOverlays(this)) "SIM" else "NAO") +
+            if (ligada && !conectado)
+                "\n\nLigada mas nao conectado = HyperOS matou o processo. " +
+                "Faca os passos 2b e 2c, depois desligue e ligue a acessibilidade."
+            else ""
+    }
+
+    private fun abrirInicioAutomatico() {
+        // Tela de inicio automatico da Xiaomi/HyperOS; se nao existir, abre
+        // a pagina do app nas configuracoes.
+        val tentativas = listOf(
+            Intent().setClassName("com.miui.securitycenter",
+                "com.miui.permcenter.autostart.AutoStartManagementActivity"),
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:$packageName"))
+        )
+        for (intent in tentativas) {
+            try { startActivity(intent); return } catch (e: Exception) { /* proxima */ }
+        }
+    }
+
+    private fun pedirBateriaSemRestricoes() {
+        try {
+            startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:$packageName")))
+        } catch (e: Exception) {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:$packageName")))
+        }
     }
 
     private fun iniciar() {
