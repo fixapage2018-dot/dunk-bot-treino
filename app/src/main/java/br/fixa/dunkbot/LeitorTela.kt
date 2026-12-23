@@ -2,40 +2,168 @@ package br.fixa.dunkbot
 
 import android.graphics.Bitmap
 import android.graphics.Color
-import kotlin.math.abs
+import android.util.Base64
 
 /**
- * Leitura leve por amostragem de pixels nas regioes fixas do HUD.
- * Base medida nos videos do Fixa: habilidade/personagem 98%, ataque x defesa ~93%.
- * Aqui vai a versao inicial por cor; templates dos rotulos entram na calibracao ao vivo.
+ * Leitura de HUD v4: templates de rotulo nas regioes fixas, iguais aos do
+ * teste offline nos videos do Fixa (habilidade/personagem 98%, contexto
+ * ataque x defesa ~93%):
+ *  - habilidade principal: caixa (1002,186)-(1118,236) em 1200x540
+ *  - contexto: rotulos inferiores direitos (1020,510)-(1185,540)
+ *    "Passe + Arremessar" (ataque) x "Roubada + Negacao Absoluta" (defesa),
+ *    mais a caixa da Roubada (875,510)-(985,540) como reforco da defesa.
+ * Mascara de pixels brancos (>185 nos 3 canais), similaridade Dice com
+ * deslocamento de ate +-3px (coordenadas do template, metade da tela cheia).
+ * Quando a roda de habilidades abre, os rotulos saem do lugar e a leitura
+ * fica indefinida: mantemos a ultima leitura valida por ate 2 quadros.
  */
 object LeitorTela {
-    private fun pixel(b: Bitmap, x1000: Int, y1000: Int): Int {
-        val x = (x1000 * b.width / 1000).coerceIn(0, b.width - 1)
-        val y = (y1000 * b.height / 1000).coerceIn(0, b.height - 1)
-        return b.getPixel(x, y)
+    // Caixas em coordenadas do quadro de referencia 1200x540.
+    private data class Caixa(val x0: Int, val y0: Int, val x1: Int, val y1: Int)
+    private val CAIXA_HABILIDADE = Caixa(1002, 186, 1118, 236)
+    private val CAIXA_CONTEXTO = Caixa(1020, 510, 1185, 540)
+    private val CAIXA_ROUBADA = Caixa(875, 510, 985, 540)
+
+    private class Template(val nome: String, val largura: Int, val altura: Int, b64: String) {
+        val bits: BooleanArray
+        val total: Int
+        init {
+            val bytes = Base64.decode(b64, Base64.DEFAULT)
+            bits = BooleanArray(largura * altura)
+            var n = 0
+            for (i in bits.indices) {
+                val b = bytes[i / 8].toInt()
+                bits[i] = (b shr (7 - i % 8)) and 1 == 1
+                if (bits[i]) n++
+            }
+            total = n
+        }
     }
+
+    private val templatesHabilidade = listOf(
+        Template("Passada do Rei", TemplatesHud.PASSADA_LARGURA, TemplatesHud.PASSADA_ALTURA, TemplatesHud.PASSADA),
+        Template("3 Pontos Nobre", TemplatesHud.NOBRE_LARGURA, TemplatesHud.NOBRE_ALTURA, TemplatesHud.NOBRE),
+        Template("Rebote Motivado", TemplatesHud.REBOTE_LARGURA, TemplatesHud.REBOTE_ALTURA, TemplatesHud.REBOTE),
+        Template("Step-back BTL", TemplatesHud.STEPBACK_LARGURA, TemplatesHud.STEPBACK_ALTURA, TemplatesHud.STEPBACK)
+    )
+    private val templateAtaque = Template(
+        "ataque", TemplatesHud.CTX_ATAQUE_LARGURA, TemplatesHud.CTX_ATAQUE_ALTURA, TemplatesHud.CTX_ATAQUE)
+    private val templateDefesa = Template(
+        "defesa", TemplatesHud.CTX_DEFESA_LARGURA, TemplatesHud.CTX_DEFESA_ALTURA, TemplatesHud.CTX_DEFESA)
+    private val templateRoubada = Template(
+        "roubada", TemplatesHud.ROUBADA_LARGURA, TemplatesHud.ROUBADA_ALTURA, TemplatesHud.ROUBADA)
+
+    // Ultima leitura valida, segurada por ate 2 quadros indefinidos
+    // (roda de habilidades aberta, transicao, rebote).
+    private var ultimoAtacando: Boolean? = null
+    private var quadrosSemContexto = 99
+    private var ultimaHabilidade: String? = null
+    private var quadrosSemHabilidade = 99
+
+    fun reiniciar() {
+        ultimoAtacando = null; quadrosSemContexto = 99
+        ultimaHabilidade = null; quadrosSemHabilidade = 99
+    }
+
+    /** Mascara branca da caixa, amostrada na resolucao do template (1200x540). */
+    private fun mascara(b: Bitmap, caixa: Caixa): BooleanArray {
+        val largura = caixa.x1 - caixa.x0
+        val altura = caixa.y1 - caixa.y0
+        val mascara = BooleanArray(largura * altura)
+        for (y in 0 until altura) {
+            val py = ((caixa.y0 + y) * b.height / 540).coerceIn(0, b.height - 1)
+            for (x in 0 until largura) {
+                val px = ((caixa.x0 + x) * b.width / 1200).coerceIn(0, b.width - 1)
+                val c = b.getPixel(px, py)
+                mascara[y * largura + x] =
+                    Color.red(c) > 185 && Color.green(c) > 185 && Color.blue(c) > 185
+            }
+        }
+        return mascara
+    }
+
+    /** Dice maximo sobre deslocamentos de +-3px, igual ao teste offline. */
+    private fun dice(mascara: BooleanArray, t: Template): Float {
+        var totalMascara = 0
+        for (v in mascara) if (v) totalMascara++
+        if (totalMascara == 0 || t.total == 0) return 0f
+        var melhor = 0f
+        for (dy in -3..3) for (dx in -3..3) {
+            var inter = 0
+            for (y in 0 until t.altura) {
+                val my = y + dy
+                if (my < 0 || my >= t.altura) continue
+                val linhaM = my * t.largura
+                val linhaT = y * t.largura
+                for (x in 0 until t.largura) {
+                    val mx = x + dx
+                    if (mx < 0 || mx >= t.largura) continue
+                    if (mascara[linhaM + mx] && t.bits[linhaT + x]) inter++
+                }
+            }
+            val d = 2f * inter / (totalMascara + t.total)
+            if (d > melhor) melhor = d
+        }
+        return melhor
+    }
+
     private fun mediaRegiao(b: Bitmap, x1000: Int, y1000: Int, raio: Int = 6): Triple<Int, Int, Int> {
         var r = 0L; var g = 0L; var bl = 0L; var n = 0
         for (dx in -raio..raio step 3) for (dy in -raio..raio step 3) {
-            val c = pixel(b, x1000 + dx, y1000 + dy)
+            val x = ((x1000 + dx) * b.width / 1000).coerceIn(0, b.width - 1)
+            val y = ((y1000 + dy) * b.height / 1000).coerceIn(0, b.height - 1)
+            val c = b.getPixel(x, y)
             r += Color.red(c); g += Color.green(c); bl += Color.blue(c); n++
         }
         return Triple((r / n).toInt(), (g / n).toInt(), (bl / n).toInt())
     }
 
     fun ler(b: Bitmap): EstadoJogo {
-        // Arco verde da habilidade principal cheia (visivel nos quadros de treino).
+        // Habilidade/personagem ativo pelo rotulo (98% no teste offline).
+        val mascaraHab = mascara(b, CAIXA_HABILIDADE)
+        var melhorHab: String? = null
+        var melhorScoreHab = 0f
+        for (t in templatesHabilidade) {
+            val s = dice(mascaraHab, t)
+            if (s > melhorScoreHab) { melhorScoreHab = s; melhorHab = t.nome }
+        }
+        val habilidade: String?
+        if (melhorScoreHab >= 0.32f) {
+            habilidade = melhorHab
+            ultimaHabilidade = melhorHab; quadrosSemHabilidade = 0
+        } else if (quadrosSemHabilidade < 2) {
+            quadrosSemHabilidade++
+            habilidade = ultimaHabilidade // roda aberta: segura a ultima valida
+        } else {
+            habilidade = null
+        }
+
+        // Contexto ataque x defesa pelos rotulos inferiores direitos (~93%).
+        val mascaraCtx = mascara(b, CAIXA_CONTEXTO)
+        val scoreAtaque = dice(mascaraCtx, templateAtaque)
+        val scoreDefesa = maxOf(
+            dice(mascaraCtx, templateDefesa),
+            dice(mascara(b, CAIXA_ROUBADA), templateRoubada)
+        )
+        val atacando: Boolean?
+        if (maxOf(scoreAtaque, scoreDefesa) >= 0.35f) {
+            atacando = scoreAtaque > scoreDefesa
+            ultimoAtacando = atacando; quadrosSemContexto = 0
+        } else if (quadrosSemContexto < 2) {
+            quadrosSemContexto++
+            atacando = ultimoAtacando // segura por 1-2 quadros, depois indefinido
+        } else {
+            atacando = null
+        }
+
+        // Arco verde da habilidade cheia (Moral suficiente p/ Passada do Rei).
         val (r, g, bl) = mediaRegiao(b, 830, 330)
         val habilidadePronta = g > 150 && g > r + 40 && g > bl + 40
-        // Contexto: botao inferior direito muda de rotulo; heuristica inicial por brilho
-        // da regiao do rotulo. Substituir por template "Arremessar" x "Negacao Absoluta".
-        val (r2, g2, b2) = mediaRegiao(b, 872, 855)
-        val brilho = (r2 + g2 + b2) / 3
+
         return EstadoJogo(
-            atacando = if (abs(brilho - 128) < 10) null else brilho > 128,
-            habilidadePrincipal = if (habilidadePronta) "Passada do Rei (pronta)" else null,
-            moralPassada = if (habilidadePronta) 1300 else null
+            atacando = atacando,
+            habilidadePrincipal = habilidade,
+            moralPassada = if (habilidade == "Passada do Rei" && habilidadePronta) 1300 else null
         )
     }
 }
