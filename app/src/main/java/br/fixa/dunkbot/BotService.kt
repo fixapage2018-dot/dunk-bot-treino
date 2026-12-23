@@ -158,6 +158,7 @@ class BotService : Service() {
             } catch (_: Throwable) { ModoBot.AUTOMATICO }
             mostrarOverlay()
             LeitorTela.reiniciar(); Comportamento.reiniciar(); Repertorio.reiniciar()
+            PortaoPartida.reiniciar() // nasce FECHADO: menu nao recebe clique
             ativo = true; rodando = true
             executor.execute { laco() }
         } catch (e: Throwable) {
@@ -206,7 +207,7 @@ class BotService : Service() {
             handlerCaptura = Handler(fioCaptura!!.looper)
         }
         val r = ImageReader.newInstance(
-            capturaLargura, capturaAltura, PixelFormat.RGBA_8888, 3)
+            capturaLargura, capturaAltura, PixelFormat.RGBA_8888, 4)
         r.setOnImageAvailableListener({ disparosListener++ }, handlerCaptura)
         return r
     }
@@ -219,23 +220,11 @@ class BotService : Service() {
      * Se mesmo assim nao vier quadro, o overlay mostra a causa provavel.
      */
     private fun recuperarCapturaSeTravou() {
-        val agora = System.currentTimeMillis()
-        if (ultimoQuadroMs == 0L || agora - ultimoQuadroMs < 2000) return
-        if (agora - ultimaRecuperacaoMs < 3000) return
-        if (recuperacoes >= 4) return // nao adianta insistir: causa no overlay
-        ultimaRecuperacaoMs = agora
-        recuperacoes++
-        try {
-            val vd = telaVirtual ?: return
-            val novo = novoLeitor()
-            vd.setSurface(novo.surface)
-            val antigo = leitor; leitor = novo
-            try { antigo?.close() } catch (_: Throwable) {}
-            RegistroErro.registrar(this, "BotService.recuperarCaptura",
-                IllegalStateException("sem quadro, troca de leitor $recuperacoes"))
-        } catch (e: Throwable) {
-            RegistroErro.registrar(this, "BotService.recuperarCaptura", e)
-        }
+        // NAO trocar surface/leitor: no video do Fixa o listener parou em
+        // ~599 quadros apos 4 recuperacoes - cada setSurface() num leitor
+        // novo e suspeito de matar o espelho. Sem quadro = zero acao e
+        // causa no overlay; recuperar de verdade e parar e iniciar o bot
+        // (nova projecao), nao remendar a surface no meio.
     }
 
     private fun laco() {
@@ -263,6 +252,10 @@ class BotService : Service() {
 
                     ultimoQuadroMs = System.currentTimeMillis(); quadrosPegos++
                     val estado = LeitorTela.ler(quadro)
+                    // PORTAO: so age com certeza de partida (HUD confiante
+                    // por quadros seguidos). Menu/carregamento/leitura fraca
+                    // = zero cliques, zero joystick.
+                    val podeClicar = PortaoPartida.atualizar(estado)
                     val decisao = if (modo == ModoBot.ASSISTIDO)
                         MotorAssistido.decidir(estado) else MotorDecisao.decidir(estado)
                     val ctx = when (estado.atacando) { true -> "ATAQUE"; false -> "DEFESA"; null -> "sem leitura" }
@@ -275,7 +268,9 @@ class BotService : Service() {
                         " gesto ${ToqueService.estadoGesto()}"
                     handler.post { textoDecisao?.text =
                         "TREINO ${modo.name} $ctx | $hab: ${decisao.acao}" +
-                        " fase ${Comportamento.nomeFase()}\n${decisao.motivo}\n$diag" }
+                        " fase ${Comportamento.nomeFase()}\n" +
+                        "${PortaoPartida.descricao(estado)}\n" +
+                        "${estado.resumoEntidades()}\n${decisao.motivo}\n$diag" }
 
                     val agora = System.currentTimeMillis()
                     val toques = ToqueService.instancia
@@ -300,10 +295,11 @@ class BotService : Service() {
                     val mov = Comportamento.direcao(estado, agora)
                     ultimoMovDx = mov.dx; ultimoMovDy = mov.dy
                     val raio = minOf(largura, altura) * 0.13f
-                    if (modo == ModoBot.AUTOMATICO) {
+                    if (modo == ModoBot.AUTOMATICO && PortaoPartida.podeMover()) {
                         toques?.manterJoystick(ultimoMovDx * raio, ultimoMovDy * raio, largura, altura)
                     } else {
-                        // ASSISTIDO: quem move e o Fixa. Bot nao arrasta joystick.
+                        // ASSISTIDO: quem move e o Fixa. Portao fechado
+                        // (menu/sem HUD): joystick SOLTO, zero arrasto.
                         toques?.soltarJoystick()
                     }
 
@@ -321,7 +317,10 @@ class BotService : Service() {
                         else -> proximoCooldownMs
                     }
                     val desdeUltimoDesta = agora - (ultimoDisparoPorAcao[decisao.acao] ?: 0L)
-                    if (agora - ultimoToque > proximoCooldownMs && desdeUltimoDesta > cooldownAcao) {
+                    // Clique SO com portao aberto e HUD confiante neste
+                    // quadro. Fora de partida: nada, nunca.
+                    if (podeClicar && agora - ultimoToque > proximoCooldownMs &&
+                        desdeUltimoDesta > cooldownAcao) {
                         val seq = Botoes.sequenciaCombo(decisao.acao, varianteCombo)
                         if (seq.isNotEmpty() && toques != null) {
                             ultimoToque = agora
@@ -353,8 +352,9 @@ class BotService : Service() {
                         try { bitmap?.recycle() } catch (_: Throwable) {}
                     }
                 } else {
-                    // Sem quadro novo: mantem o dedo segurado na ultima direcao
-                    // e avisa no overlay se a captura parou de entregar quadro.
+                    // Sem quadro = sem certeza de partida: SOLTA o joystick.
+                    // Arrastar no escuro era clicar no menu sem parar.
+                    try { ToqueService.instancia?.soltarJoystick() } catch (_: Throwable) {}
                     recuperarCapturaSeTravou()
                     if (ultimoQuadroMs > 0 &&
                         System.currentTimeMillis() - ultimoQuadroMs > 2000) {
@@ -373,23 +373,19 @@ class BotService : Service() {
                             " tela ${largura}x${altura}" +
                             " | toques ${if (ToqueService.instancia != null) "SIM" else "NAO"}" +
                             " gesto ${ToqueService.estadoGesto()}\n" + causa
-                        handler.post { textoDecisao?.text = "TREINO sem leitura\n" + diag }
+                        handler.post { textoDecisao?.text =
+                            "TREINO aguardando partida (sem quadro) - zero cliques\n" + diag }
                     }
-                    val raio = minOf(largura, altura) * 0.13f
-                    if (modo == ModoBot.AUTOMATICO) ToqueService.instancia?.manterJoystick(
-                        ultimoMovDx * raio, ultimoMovDy * raio, largura, altura)
                 }
-                Thread.sleep(120) // ~8 leituras/s: leve pro Helio G99 Ultra
+                Thread.sleep(60) // drena a fila da captura: leve pro Helio G99 Ultra
             } catch (e: Throwable) {
                 // v7: Throwable, nao so Exception - um Error aqui (ex.: OOM
                 // ou ExceptionInInitializerError) matava o processo inteiro.
                 RegistroErro.registrar(this, "BotService.laco", e)
-                handler.post { textoDecisao?.text = "TREINO: erro de leitura (${e.javaClass.simpleName})" }
-                // Mesmo com erro de leitura, o dedo continua segurado se
-                // mexendo (a cadeia de segmentos roda no ToqueService).
-                val raio = minOf(largura, altura) * 0.13f
-                if (modo == ModoBot.AUTOMATICO) ToqueService.instancia?.manterJoystick(
-                    ultimoMovDx * raio, ultimoMovDy * raio, largura, altura)
+                handler.post { textoDecisao?.text =
+                    "TREINO: erro de leitura (${e.javaClass.simpleName}) - zero cliques" }
+                // Erro de leitura = sem certeza: solta tudo, nao age no escuro.
+                try { ToqueService.instancia?.soltarJoystick() } catch (_: Throwable) {}
                 Thread.sleep(300)
             }
         }

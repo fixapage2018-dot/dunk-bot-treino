@@ -134,7 +134,13 @@ object LeitorTela {
         val atacando: Boolean?, val scoreCtx: Float,
         val habilidadePronta: Boolean,
         val bolaSubindo: Boolean = false,
-        val anelPerto: Boolean = false
+        val anelPerto: Boolean = false,
+        // Centroides normalizados 0..1 (-1 = nao viu): anel azul, anel
+        // vermelho e bola laranja. Quem e "eu" depende do contexto:
+        // atacando meu anel e azul; defendendo, vermelho (cor vira).
+        val azulX: Float = -1f, val azulY: Float = -1f,
+        val vermelhoX: Float = -1f, val vermelhoY: Float = -1f,
+        val bolaX: Float = -1f, val bolaY: Float = -1f
     ) { val melhorScore get() = maxOf(scoreHab, scoreCtx) }
 
     // Centroide anterior da bola laranja (quadro paisagem normalizado).
@@ -148,28 +154,79 @@ object LeitorTela {
      *   = jogadores proximos (janela de roubada/giro).
      * Aproximacao honesta: calibra no treino, nao e deteccao perfeita.
      */
-    private fun sinaisJanela(b: Bitmap): Pair<Boolean, Boolean> {
-        var somaY = 0L; var nBola = 0; var nAnel = 0
-        val passoX = maxOf(1, b.width / 240); val passoY = maxOf(1, b.height / 135)
-        var y = b.height / 8
-        while (y < b.height * 7 / 8) {
-            var x = b.width / 6
-            while (x < b.width * 5 / 6) {
-                val c = b.getPixel(x, y)
-                val r = Color.red(c); val g = Color.green(c); val bl = Color.blue(c)
-                if (r > 180 && g in 70..170 && bl < 90) { somaY += y; nBola++ }
-                if ((bl > 150 && r < 90 && g > 80) || (r > 170 && g < 80 && bl < 80)) nAnel++
-                x += passoX
-            }
-            y += passoY
+    private data class Sinais(
+        val bolaSubindo: Boolean, val anelPerto: Boolean,
+        val azulX: Float, val azulY: Float,
+        val vermelhoX: Float, val vermelhoY: Float,
+        val bolaX: Float, val bolaY: Float
+    )
+
+    // Componentes por cor+formato (prova offline no video do Fixa):
+    // anel ciano achatado = jogador controlado (~12/23 quadros de partida);
+    // centroide de TODOS os pixels azuis era lixo (HUD/cenario).
+    private fun componentes(b: Bitmap, teste: (Int, Int, Int) -> Boolean): List<FloatArray> {
+        val passo = 2
+        val gw = b.width / passo; val gh = b.height / passo
+        val grade = BooleanArray(gw * gh)
+        for (gy in 0 until gh) for (gx in 0 until gw) {
+            val c = b.getPixel(gx * passo, gy * passo)
+            grade[gy * gw + gx] = teste(Color.red(c), Color.green(c), Color.blue(c))
         }
-        val bolaSubindo = if (nBola >= 6) {
-            val cy = somaY.toFloat() / nBola / b.height
-            val anterior = bolaYAnterior
-            bolaYAnterior = cy
-            anterior != null && anterior - cy > 0.045f
+        val visto = BooleanArray(gw * gh); val saida = mutableListOf<FloatArray>()
+        for (i in grade.indices) {
+            if (!grade[i] || visto[i]) continue
+            var n = 0; var sx = 0; var sy = 0
+            var minX = gw; var maxX = 0; var minY = gh; var maxY = 0
+            val pilha = ArrayDeque<Int>(); pilha.add(i); visto[i] = true
+            while (pilha.isNotEmpty()) {
+                val j = pilha.removeLast(); val x = j % gw; val y = j / gw
+                n++; sx += x; sy += y
+                if (x < minX) minX = x; if (x > maxX) maxX = x
+                if (y < minY) minY = y; if (y > maxY) maxY = y
+                for (dy in -1..1) for (dx in -1..1) {
+                    val nx = x + dx; val ny = y + dy
+                    if (nx in 0 until gw && ny in 0 until gh) {
+                        val k = ny * gw + nx
+                        if (grade[k] && !visto[k]) { visto[k] = true; pilha.add(k) }
+                    }
+                }
+            }
+            // centro normalizado, largura/altura normalizadas, pixels amostrados
+            saida.add(floatArrayOf(sx.toFloat() / n / gw, sy.toFloat() / n / gh,
+                (maxX - minX + 1).toFloat() / gw, (maxY - minY + 1).toFloat() / gh, n.toFloat()))
+        }
+        return saida
+    }
+
+    private fun sinaisJanela(b: Bitmap): Sinais {
+        // Anel do controlado: ciano vivo, achatado, na regiao da quadra.
+        val aneis = componentes(b) { r, g, bl -> g > 170 && bl > 190 && r < 110 }
+            .filter { it[0] in 0.06f..0.94f && it[1] in 0.16f..0.95f &&
+                it[2] in 0.013f..0.08f && it[3] in 0.009f..0.075f &&
+                it[2] / maxOf(it[3], 0.001f) in 1.6f..5.0f && it[4] >= 4f }
+            .sortedByDescending { it[4] }
+        val eu = aneis.firstOrNull()
+        // Oponente: marcador vermelho vivo mais perto de mim (sem eu, nao
+        // afirmo oponente: cor vermelha sozinha e a quadra inteira).
+        val vermelhos = if (eu == null) emptyList() else
+            componentes(b) { r, g, bl -> r > 200 && g < 80 && bl < 80 }
+                .filter { it[0] in 0.06f..0.94f && it[1] in 0.16f..0.95f && it[4] in 2f..60f }
+        val op = if (eu == null) null else vermelhos.minByOrNull {
+            kotlin.math.hypot(it[0] - eu[0], it[1] - eu[1]) }
+        val bolas = componentes(b) { r, g, bl -> r > 210 && g in 100..185 && bl < 80 }
+            .filter { it[0] in 0.06f..0.94f && it[1] in 0.10f..0.95f && it[4] in 2f..40f }
+        val bola = bolas.maxByOrNull { it[4] }
+        val bolaY = bola?.get(1) ?: -1f
+        val bolaSubindo = if (bolaY >= 0f) {
+            val anterior = bolaYAnterior; bolaYAnterior = bolaY
+            anterior != null && anterior - bolaY > 0.045f
         } else { bolaYAnterior = null; false }
-        return Pair(bolaSubindo, nAnel >= 26)
+        val dist = if (eu != null && op != null)
+            kotlin.math.hypot(eu[0] - op[0], eu[1] - op[1]) else 9f
+        return Sinais(bolaSubindo, dist < 0.20f,
+            eu?.get(0) ?: -1f, eu?.get(1) ?: -1f,
+            op?.get(0) ?: -1f, op?.get(1) ?: -1f,
+            bola?.get(0) ?: -1f, bolaY)
     }
 
     private fun lerCru(b: Bitmap): LeituraCrua {
@@ -188,15 +245,18 @@ object LeitorTela {
         )
         val scoreCtx = maxOf(scoreAtaque, scoreDefesa)
         val (r, g, bl) = mediaRegiao(b, 830, 330)
-        val (bolaSubindo, anelPerto) = sinaisJanela(b)
+        val s = sinaisJanela(b)
         return LeituraCrua(
             habilidade = if (melhorScoreHab >= 0.32f) melhorHab else null,
             scoreHab = melhorScoreHab,
             atacando = if (scoreCtx >= 0.35f) scoreAtaque > scoreDefesa else null,
             scoreCtx = scoreCtx,
             habilidadePronta = g > 150 && g > r + 40 && g > bl + 40,
-            bolaSubindo = bolaSubindo,
-            anelPerto = anelPerto
+            bolaSubindo = s.bolaSubindo,
+            anelPerto = s.anelPerto,
+            azulX = s.azulX, azulY = s.azulY,
+            vermelhoX = s.vermelhoX, vermelhoY = s.vermelhoY,
+            bolaX = s.bolaX, bolaY = s.bolaY
         )
     }
 
@@ -247,6 +307,15 @@ object LeitorTela {
             atacando = ultimoAtacando
         } else atacando = null
 
+        // Cerebro de entidades: meu anel e azul atacando, vermelho
+        // defendendo (a cor vira com o lado da quadra - teste nos videos).
+        // Sem contexto, nao da pra dizer quem sou eu: entidades ficam -1.
+        val (euX, euY, opX, opY) = if (atacando == null)
+            listOf(-1f, -1f, -1f, -1f)
+        else listOf(crua.azulX, crua.azulY, crua.vermelhoX, crua.vermelhoY)
+        fun perto(x1: Float, y1: Float, x2: Float, y2: Float, raio: Float) =
+            x1 >= 0f && x2 >= 0f && kotlin.math.hypot(x1 - x2, y1 - y2) < raio
+        val oponentePerto = perto(euX, euY, opX, opY, 0.20f)
         return EstadoJogo(
             atacando = atacando,
             habilidadePrincipal = habilidade,
@@ -258,7 +327,13 @@ object LeitorTela {
             habilidadePronta = crua.habilidadePronta,
             bolaSubindo = crua.bolaSubindo,
             atacanteAnimandoArremesso = crua.bolaSubindo,
-            anelPerto = crua.anelPerto
+            // Oponente perto de verdade (centroides) manda; sinal antigo
+            // de contagem so como reserva quando nao viu os dois aneis.
+            anelPerto = oponentePerto,
+            euX = euX, euY = euY, oponenteX = opX, oponenteY = opY,
+            bolaX = crua.bolaX, bolaY = crua.bolaY,
+            oponentePerto = oponentePerto,
+            bolaPertoDeMim = perto(euX, euY, crua.bolaX, crua.bolaY, 0.16f)
         )
     }
 }

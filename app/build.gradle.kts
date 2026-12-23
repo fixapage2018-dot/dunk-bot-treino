@@ -9,8 +9,8 @@ android {
         applicationId = "br.fixa.dunkbot"
         minSdk = 26
         targetSdk = 34
-        versionCode = 14
-        versionName = "0.14-treino-captura-paisagem"
+        versionCode = 16
+        versionName = "0.15-treino-portao-partida"
     }
     buildTypes { release { isMinifyEnabled = false } }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }

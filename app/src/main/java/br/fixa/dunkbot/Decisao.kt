@@ -21,8 +21,25 @@ data class EstadoJogo(
     // Sinais de janela (aproximacao honesta, nao deteccao perfeita):
     val habilidadePronta: Boolean = false,  // arco verde da habilidade principal
     val bolaSubindo: Boolean = false,       // bola laranja subindo rapido = arremesso/enterrada animando
-    val anelPerto: Boolean = false          // aneis dos jogadores proximos no centro da quadra
-)
+    val anelPerto: Boolean = false,         // aneis dos jogadores proximos no centro da quadra
+    // Cerebro minimo de entidades (centroides normalizados 0..1, -1 = nao viu).
+    // Meu anel: azul atacando, vermelho defendendo (cor vira com o lado).
+    // Honesto: centroide de cor, nao separa os 6 jogadores.
+    val euX: Float = -1f, val euY: Float = -1f,
+    val oponenteX: Float = -1f, val oponenteY: Float = -1f,
+    val bolaX: Float = -1f, val bolaY: Float = -1f,
+    val oponentePerto: Boolean = false,     // centroide do anel oposto perto do meu
+    val bolaPertoDeMim: Boolean = false
+) {
+    /** O que o bot enxerga, pro overlay: eu/oponente/bola ou nao viu. */
+    fun resumoEntidades(): String {
+        fun pos(x: Float, y: Float) =
+            if (x < 0f) "nao vi" else "(%.2f,%.2f)".format(x, y)
+        return "vejo eu ${pos(euX, euY)} oponente ${pos(oponenteX, oponenteY)}" +
+            (if (oponentePerto) " PERTO" else "") +
+            " bola ${pos(bolaX, bolaY)}" + (if (bolaPertoDeMim) " comigo/perto" else "")
+    }
+}
 
 /** ASSISTIDO: Fixa move o boneco, bot so dispara habilidade/combo/toco/roubada.
  *  AUTOMATICO: bot move quase constante tipo player real + decisoes/combos. */
@@ -51,20 +68,21 @@ data class Decisao(val acao: Acao, val motivo: String)
 /** Regras do playbook do LeBron base (build fisica). Somente treino contra bot. */
 object MotorDecisao {
     fun decidir(e: EstadoJogo): Decisao {
-        // BUG CENTRAL corrigido: leitura parcial nao pode virar loop
-        // esquerda-direita de espera. Sem contexto, segue o repertorio de
-        // ataque (cooldown no servico evita spam) e o movimento varia.
+        // SEM CONTEXTO = NAO AGE. Agir em leitura parcial fazia o bot
+        // clicar loucamente no MENU do jogo (relato do Fixa). Quem decide
+        // se esta em partida e o PortaoPartida; aqui e defesa em profundidade.
         if (e.atacando == null) {
-            val combo = Repertorio.comboAtaque(e)
-            return Decisao(combo, "leitura parcial: repertorio mesmo assim, sem loop de espera")
+            return Decisao(Acao.AGUARDAR_LEITURA, "sem HUD de partida: nao clico em nada")
         }
+        // NADA DE ACAO SEM PERCEPCAO: sem ver meu anel, nao ajo.
+        if (e.euX < 0f) return Decisao(Acao.AGUARDAR_LEITURA, "nao vi meu anel: zero acao")
         if (!e.atacando) {
             return when {
-                // Toco na janela: bola subindo = animacao comprometida.
-                e.atacanteAnimandoArremesso || e.bolaSubindo ->
-                    Decisao(Acao.NEGACAO_ABSOLUTA, "bola subindo: toco agora, pega de qualquer angulo")
-                // Roubada so perto (bola exposta); cooldown no servico evita spam.
-                e.anelPerto -> Repertorio.defesa(e)
+                // Toco SO com oponente perto de verdade + bola subindo.
+                // (Antes: toco no ar sem inimigo - autoclicker, relato Fixa.)
+                e.oponentePerto && (e.atacanteAnimandoArremesso || e.bolaSubindo) ->
+                    Decisao(Acao.NEGACAO_ABSOLUTA, "oponente perto + bola subindo: toco")
+                e.oponentePerto -> Repertorio.defesa(e)
                 else -> Decisao(Acao.DEFENDER_POSICAO, "ficar entre o homem e a cesta, nao pular cedo")
             }
         }
@@ -93,17 +111,17 @@ object MotorDecisao {
  */
 object MotorAssistido {
     fun decidir(e: EstadoJogo): Decisao {
-        // Janela perfeita pode nunca aparecer na leitura real: relaxar com
-        // cooldown (servico) em vez de nunca agir. Overlay diz o motivo.
+        // Sem contexto de partida, assistido tambem nao toca em nada
+        // (menu nao e janela de combo).
         if (e.atacando == null) {
-            val combo = Repertorio.comboAssistido(e)
-            return Decisao(combo, "assistido: leitura parcial, disparo com cooldown")
+            return Decisao(Acao.AGUARDAR_LEITURA, "assistido: aguardando partida, nao toco em nada")
         }
+        if (e.euX < 0f) return Decisao(Acao.AGUARDAR_LEITURA, "assistido: nao vi meu anel, zero acao")
         if (!e.atacando) {
             return when {
-                e.bolaSubindo || e.atacanteAnimandoArremesso ->
-                    Decisao(Acao.NEGACAO_ABSOLUTA, "assistido: bola subindo, toco na janela")
-                e.anelPerto -> Repertorio.defesa(e)
+                e.oponentePerto && (e.bolaSubindo || e.atacanteAnimandoArremesso) ->
+                    Decisao(Acao.NEGACAO_ABSOLUTA, "assistido: oponente perto + bola subindo, toco")
+                e.oponentePerto -> Repertorio.defesa(e)
                 else -> Decisao(Acao.AGUARDAR_LEITURA, "assistido: defendendo com voce, esperando janela")
             }
         }
@@ -114,5 +132,66 @@ object MotorAssistido {
         val combo = Repertorio.comboAssistido(e)
         return Decisao(combo,
             "assistido: janela de ataque, ${combo.name.lowercase().replace('_', ' ')}")
+    }
+}
+
+/**
+ * PORTAO DE ESTADO (cerebro minimo de tela): o bot SO clica/arrasta com
+ * certeza de estar EM PARTIDA. Relato do Fixa: no menu/tela inicial ele
+ * clicava loucamente em tudo, impedindo selecionar qualquer coisa - porque
+ * leitura parcial agia mesmo assim. Isso acabou.
+ *
+ * Abrir: [QUADROS_PARA_ABRIR] quadros consecutivos com HUD confiante
+ * (rotulo de habilidade E contexto ataque/defesa acima dos limiares do
+ * teste offline: 0.32/0.35, com uma folga cruzada pra um rotulo forte
+ * compensar o outro um pouco abaixo - menu nao tem nenhum dos dois).
+ * Fechar: [QUADROS_PARA_FECHAR] quadros consecutivos sem HUD confiante
+ * (saiu da partida, carregamento, menu). Nos quadros fracos de tolerancia
+ * (roda de habilidades aberta) o movimento continua mas NENHUM clique novo
+ * sai; ao fechar, zero clique e zero joystick.
+ */
+object PortaoPartida {
+    const val QUADROS_PARA_ABRIR = 4
+    const val QUADROS_PARA_FECHAR = 3
+
+    var aberto = false
+        private set
+    private var bonsSeguidos = 0
+    private var ruinsSeguidos = 0
+
+    fun reiniciar() { aberto = false; bonsSeguidos = 0; ruinsSeguidos = 0 }
+
+    /** HUD de partida confiante neste quadro? */
+    fun hudConfiante(e: EstadoJogo): Boolean {
+        val hab = e.scoreHabilidade
+        val ctx = e.scoreContexto
+        return (hab >= 0.32f && ctx >= 0.28f) || (ctx >= 0.35f && hab >= 0.22f)
+    }
+
+    /**
+     * Atualiza o portao com o quadro e diz se pode AGIR (clicar/arrastar).
+     * Retorna tambem o estado pro overlay via [descricao].
+     */
+    fun atualizar(e: EstadoJogo): Boolean {
+        if (hudConfiante(e)) {
+            bonsSeguidos++; ruinsSeguidos = 0
+            if (!aberto && bonsSeguidos >= QUADROS_PARA_ABRIR) aberto = true
+        } else {
+            ruinsSeguidos++; bonsSeguidos = 0
+            if (aberto && ruinsSeguidos >= QUADROS_PARA_FECHAR) aberto = false
+        }
+        // Clique so com portao aberto E HUD confiante NESTE quadro.
+        // Movimento: portao aberto tolera ate 2 quadros fracos (roda aberta).
+        return aberto && hudConfiante(e)
+    }
+
+    /** Pode manter o joystick? So com portao aberto (partida confirmada). */
+    fun podeMover(): Boolean = aberto
+
+    fun descricao(e: EstadoJogo): String = when {
+        aberto && hudConfiante(e) -> "EM PARTIDA (HUD confirmado)"
+        aberto -> "partida? HUD sumiu $ruinsSeguidos/$QUADROS_PARA_FECHAR - sem cliques"
+        bonsSeguidos > 0 -> "confirmando partida $bonsSeguidos/$QUADROS_PARA_ABRIR - sem cliques ainda"
+        else -> "aguardando partida (menu detectado/sem HUD) - zero cliques"
     }
 }
