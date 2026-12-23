@@ -102,13 +102,16 @@ class BotService : Service() {
 
                     val agora = System.currentTimeMillis()
                     val toques = ToqueService.instancia
-                    // Movimento sozinho (v2): joystick conforme a acao, mesmo sem toque
-                    // de botao (espacar sem bola, deslize na defesa). Raio de arrasto
-                    // ~9% da largura da tela, dentro do alcance do joystick virtual.
+                    // Movimento CONTINUO (v2): joystick conforme a acao a cada ~0,5s,
+                    // em TODA acao - inclusive esperando leitura (vai-e-volta).
+                    // O personagem nunca fica parado: o jogo pune inatividade/queda.
+                    // Raio de arrasto ~9% da largura, dentro do alcance do joystick.
                     val mov = Botoes.movimento(decisao.acao, defesaParaDireita)
-                    if (mov != null && toques != null && agora - ultimoMovimento > 700) {
+                    if (mov != null && toques != null && agora - ultimoMovimento > 500) {
                         ultimoMovimento = agora
-                        if (decisao.acao == Acao.DEFENDER_POSICAO)
+                        if (decisao.acao == Acao.DEFENDER_POSICAO ||
+                            decisao.acao == Acao.AGUARDAR_LEITURA ||
+                            decisao.acao == Acao.CONCENTRADO_3)
                             defesaParaDireita = !defesaParaDireita
                         val raio = largura * 0.09f
                         toques.joystick(mov.dx * raio, mov.dy * raio, mov.duracaoMs, largura, altura)
