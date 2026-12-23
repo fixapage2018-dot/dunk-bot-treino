@@ -2,6 +2,7 @@ package br.fixa.dunkbot
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Matrix
 import android.util.Base64
 
 /**
@@ -126,9 +127,14 @@ object LeitorTela {
         return Triple((r / n).toInt(), (g / n).toInt(), (bl / n).toInt())
     }
 
-    fun ler(b: Bitmap): EstadoJogo {
-        if (b.isRecycled || b.width <= 0 || b.height <= 0) return EstadoJogo()
-        // Habilidade/personagem ativo pelo rotulo (98% no teste offline).
+    /** Leitura crua de um quadro ja em paisagem (sem segurar ultima valida). */
+    private data class LeituraCrua(
+        val habilidade: String?, val scoreHab: Float,
+        val atacando: Boolean?, val scoreCtx: Float,
+        val habilidadePronta: Boolean
+    ) { val melhorScore get() = maxOf(scoreHab, scoreCtx) }
+
+    private fun lerCru(b: Bitmap): LeituraCrua {
         val mascaraHab = mascara(b, CAIXA_HABILIDADE)
         var melhorHab: String? = null
         var melhorScoreHab = 0f
@@ -136,43 +142,78 @@ object LeitorTela {
             val s = dice(mascaraHab, t)
             if (s > melhorScoreHab) { melhorScoreHab = s; melhorHab = t.nome }
         }
-        val habilidade: String?
-        if (melhorScoreHab >= 0.32f) {
-            habilidade = melhorHab
-            ultimaHabilidade = melhorHab; quadrosSemHabilidade = 0
-        } else if (quadrosSemHabilidade < 2) {
-            quadrosSemHabilidade++
-            habilidade = ultimaHabilidade // roda aberta: segura a ultima valida
-        } else {
-            habilidade = null
-        }
-
-        // Contexto ataque x defesa pelos rotulos inferiores direitos (~93%).
         val mascaraCtx = mascara(b, CAIXA_CONTEXTO)
         val scoreAtaque = dice(mascaraCtx, templateAtaque)
         val scoreDefesa = maxOf(
             dice(mascaraCtx, templateDefesa),
             dice(mascara(b, CAIXA_ROUBADA), templateRoubada)
         )
-        val atacando: Boolean?
-        if (maxOf(scoreAtaque, scoreDefesa) >= 0.35f) {
-            atacando = scoreAtaque > scoreDefesa
-            ultimoAtacando = atacando; quadrosSemContexto = 0
-        } else if (quadrosSemContexto < 2) {
-            quadrosSemContexto++
-            atacando = ultimoAtacando // segura por 1-2 quadros, depois indefinido
+        val scoreCtx = maxOf(scoreAtaque, scoreDefesa)
+        val (r, g, bl) = mediaRegiao(b, 830, 330)
+        return LeituraCrua(
+            habilidade = if (melhorScoreHab >= 0.32f) melhorHab else null,
+            scoreHab = melhorScoreHab,
+            atacando = if (scoreCtx >= 0.35f) scoreAtaque > scoreDefesa else null,
+            scoreCtx = scoreCtx,
+            habilidadePronta = g > 150 && g > r + 40 && g > bl + 40
+        )
+    }
+
+    private fun rotacionar(b: Bitmap, graus: Float): Bitmap? = try {
+        val m = Matrix().apply { postRotate(graus) }
+        Bitmap.createBitmap(b, 0, 0, b.width, b.height, m, true)
+    } catch (_: Throwable) { null }
+
+    fun ler(b: Bitmap): EstadoJogo {
+        if (b.isRecycled || b.width <= 0 || b.height <= 0) return EstadoJogo()
+        // Normalizacao: os templates sao de quadro PAISAGEM (2400x1080).
+        // Se o quadro veio em retrato (bot iniciado com celular em pe, jogo
+        // rotacionado dentro do espelho), tenta as duas rotacoes e fica com
+        // a que casar melhor - em vez de nunca detectar nada.
+        var crua: LeituraCrua
+        if (b.width >= b.height) {
+            crua = lerCru(b)
         } else {
-            atacando = null
+            crua = LeituraCrua(null, 0f, null, 0f, false)
+            for (graus in floatArrayOf(90f, -90f)) {
+                val rot = rotacionar(b, graus) ?: continue
+                try {
+                    val tentativa = lerCru(rot)
+                    if (tentativa.melhorScore > crua.melhorScore) crua = tentativa
+                } finally {
+                    try { rot.recycle() } catch (_: Throwable) {}
+                }
+            }
         }
 
-        // Arco verde da habilidade cheia (Moral suficiente p/ Passada do Rei).
-        val (r, g, bl) = mediaRegiao(b, 830, 330)
-        val habilidadePronta = g > 150 && g > r + 40 && g > bl + 40
+        // Segura a ultima leitura valida por ate 2 quadros indefinidos
+        // (roda de habilidades aberta, transicao, rebote).
+        val habilidade: String?
+        if (crua.habilidade != null) {
+            habilidade = crua.habilidade
+            ultimaHabilidade = crua.habilidade; quadrosSemHabilidade = 0
+        } else if (quadrosSemHabilidade < 2) {
+            quadrosSemHabilidade++
+            habilidade = ultimaHabilidade
+        } else habilidade = null
+
+        val atacando: Boolean?
+        if (crua.atacando != null) {
+            atacando = crua.atacando
+            ultimoAtacando = crua.atacando; quadrosSemContexto = 0
+        } else if (quadrosSemContexto < 2) {
+            quadrosSemContexto++
+            atacando = ultimoAtacando
+        } else atacando = null
 
         return EstadoJogo(
             atacando = atacando,
             habilidadePrincipal = habilidade,
-            moralPassada = if (habilidade == "Passada do Rei" && habilidadePronta) 1300 else null
+            moralPassada = if (habilidade == "Passada do Rei" && crua.habilidadePronta) 1300 else null,
+            quadroLargura = b.width,
+            quadroAltura = b.height,
+            scoreHabilidade = crua.scoreHab,
+            scoreContexto = crua.scoreCtx
         )
     }
 }
