@@ -49,6 +49,8 @@ class BotService : Service() {
     private var largura = 2400
     private var altura = 1080
     private var ultimoToque = 0L
+    private var ultimoMovimento = 0L
+    private var defesaParaDireita = true // alterna o deslize lateral na defesa
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -99,9 +101,22 @@ class BotService : Service() {
                     handler.post { textoDecisao?.text = "TREINO: ${decisao.acao}\n${decisao.motivo}" }
 
                     val agora = System.currentTimeMillis()
+                    val toques = ToqueService.instancia
+                    // Movimento sozinho (v2): joystick conforme a acao, mesmo sem toque
+                    // de botao (espacar sem bola, deslize na defesa). Raio de arrasto
+                    // ~9% da largura da tela, dentro do alcance do joystick virtual.
+                    val mov = Botoes.movimento(decisao.acao, defesaParaDireita)
+                    if (mov != null && toques != null && agora - ultimoMovimento > 700) {
+                        ultimoMovimento = agora
+                        if (decisao.acao == Acao.DEFENDER_POSICAO)
+                            defesaParaDireita = !defesaParaDireita
+                        val raio = largura * 0.09f
+                        toques.joystick(mov.dx * raio, mov.dy * raio, mov.duracaoMs, largura, altura)
+                        Thread.sleep(mov.duracaoMs)
+                        if (!ativo) break
+                    }
                     if (agora - ultimoToque > 900) { // ritmo humano de decisao, sem spam de toque
                         val seq = Botoes.sequencia(decisao.acao)
-                        val toques = ToqueService.instancia
                         if (seq.isNotEmpty() && toques != null) {
                             ultimoToque = agora
                             for ((ponto, espera) in seq) {
