@@ -89,6 +89,10 @@ object MotorDecisao {
                 e.oponentePerto && (e.atacanteAnimandoArremesso || e.bolaSubindo) ->
                     Decisao(Acao.NEGACAO_ABSOLUTA, "oponente perto + bola subindo: toco")
                 e.oponentePerto -> Repertorio.defesa(e)
+                // Rebote: bola subindo (arremesso no ar) sem oponente colado
+                // = disputar o rebote embaixo do garrafao (relato Fixa: parado
+                // embaixo do aro sem pegar). Botao Rebote = slot principal.
+                e.bolaSubindo -> Decisao(Acao.REBOTE, "bola no ar: disputar rebote")
                 else -> Decisao(Acao.DEFENDER_POSICAO, "ficar entre o homem e a cesta, nao pular cedo")
             }
         }
@@ -128,6 +132,7 @@ object MotorAssistido {
                 e.oponentePerto && (e.bolaSubindo || e.atacanteAnimandoArremesso) ->
                     Decisao(Acao.NEGACAO_ABSOLUTA, "assistido: oponente perto + bola subindo, toco")
                 e.oponentePerto -> Repertorio.defesa(e)
+                e.bolaSubindo -> Decisao(Acao.REBOTE, "assistido: bola no ar, rebote")
                 else -> Decisao(Acao.AGUARDAR_LEITURA, "assistido: defendendo com voce, esperando janela")
             }
         }

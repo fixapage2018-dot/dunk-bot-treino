@@ -11,14 +11,14 @@ object Botoes {
     data class Ponto(val x1000: Int, val y1000: Int) {
         fun px(largura: Int, altura: Int) = Pair(x1000 * largura / 1000f, y1000 * altura / 1000f)
     }
-    val JOYSTICK = Ponto(216, 733)
+    val JOYSTICK = Ponto(215, 885) // centro medido nos prints 13-02/16-18 (antes 733: dedo acima da base)
     val HABILIDADE_PRINCIPAL = Ponto(876, 372) // Passada do Rei / 3 Pontos Nobre / Rebote Motivado
     val SLOT_4 = Ponto(885, 545)
-    val SLOT_3 = Ponto(805, 625)
-    val SLOT_1 = Ponto(885, 760)               // Arrancada fica acima deste slot
+    val SLOT_3 = Ponto(788, 670) // Defesa/Corta-luz medido
+    val SLOT_1 = Ponto(876, 605) // Arrancada medida (antes 760: tocava no vazio)               // Arrancada fica acima deste slot
     val SLOT_2 = Ponto(765, 835)
-    val PRINCIPAL_INFERIOR = Ponto(872, 900)   // Arremessar (ataque) / Negacao Absoluta (defesa)
-    val SECUNDARIO_INFERIOR = Ponto(765, 925)  // Pedir Passe/Passe (ataque) / Roubada (defesa)
+    val PRINCIPAL_INFERIOR = Ponto(873, 852) // Arremessar/Negacao/Rebote medido (antes 900: abaixo do botao)   // Arremessar (ataque) / Negacao Absoluta (defesa)
+    val SECUNDARIO_INFERIOR = Ponto(757, 888) // Pedir Passe/Roubada medido  // Pedir Passe/Passe (ataque) / Roubada (defesa)
     // Icon Pass (Fixa ja usa): botoes fixos calibrados no quadro dele
     // 4055-029 (1200x540): Pass 1 roxo (638,844), Pass 2 amarelo (743,845).
     val PASSE_1 = Ponto(638, 844)
