@@ -1,6 +1,8 @@
 package br.fixa.dunkbot
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.util.Log
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.os.Handler
@@ -43,7 +45,23 @@ class ToqueService : AccessibilityService() {
     private var posY = 0f
     private var wiggleParaUmLado = true
 
-    override fun onServiceConnected() { instancia = this }
+    override fun onServiceConnected() {
+        // v5: nunca deixar excecao derrubar o servico na partida (HyperOS
+        // mostra "Este servico esta com problemas" quando o bind morre).
+        try {
+            val info = serviceInfo ?: AccessibilityServiceInfo()
+            info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+                AccessibilityEvent.TYPE_WINDOWS_CHANGED
+            info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
+            info.flags = info.flags or AccessibilityServiceInfo.DEFAULT
+            info.notificationTimeout = 100
+            serviceInfo = info
+        } catch (e: Exception) {
+            Log.w("DunkBot", "setServiceInfo falhou, seguindo com o do XML", e)
+        }
+        instancia = this
+        Log.i("DunkBot", "ToqueService conectado")
+    }
     override fun onDestroy() {
         synchronized(trava) {
             alvoX = null; alvoY = null; pausado = true; querSoltar = true
