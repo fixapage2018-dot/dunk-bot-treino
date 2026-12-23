@@ -70,6 +70,11 @@ class BotService : Service() {
     private val ultimoDisparoPorAcao = mutableMapOf<Acao, Long>()
     private var varianteCombo = 0
     @Volatile private var ultimoQuadroMs = 0L
+    private var capturaLargura = 1080
+    private var capturaAltura = 2400
+    private var densidade = 440
+    private var ultimaRecuperacaoMs = 0L
+    private var recuperacoes = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -121,10 +126,13 @@ class BotService : Service() {
             // Quando o jogo gira pra paisagem, o laco redimensiona a captura.
             largura = metricas.widthPixels; altura = metricas.heightPixels
             if (largura <= 0 || altura <= 0) { largura = 1080; altura = 2400 }
+            capturaLargura = largura; capturaAltura = altura
+            densidade = metricas.densityDpi
+            ultimoQuadroMs = System.currentTimeMillis()
 
-            leitor = ImageReader.newInstance(largura, altura, PixelFormat.RGBA_8888, 2)
+            leitor = ImageReader.newInstance(capturaLargura, capturaAltura, PixelFormat.RGBA_8888, 3)
             telaVirtual = proj.createVirtualDisplay(
-                "DunkBotTreino", largura, altura, metricas.densityDpi,
+                "DunkBotTreino", capturaLargura, capturaAltura, densidade,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, leitor?.surface, null, null
             ) ?: throw IllegalStateException("createVirtualDisplay retornou null")
             modo = try {
@@ -159,19 +167,54 @@ class BotService : Service() {
             val novaLargura = metricas.widthPixels
             val novaAltura = metricas.heightPixels
             if (novaLargura <= 0 || novaAltura <= 0) return
-            if (novaLargura == largura && novaAltura == altura) return
-            val novoLeitor = ImageReader.newInstance(
-                novaLargura, novaAltura, PixelFormat.RGBA_8888, 2)
-            val vd = telaVirtual ?: run { novoLeitor.close(); return }
-            vd.resize(novaLargura, novaAltura, metricas.densityDpi)
-            vd.setSurface(novoLeitor.surface)
-            val antigo = leitor
-            leitor = novoLeitor
-            largura = novaLargura; altura = novaAltura
-            try { antigo?.close() } catch (_: Throwable) {}
-            LeitorTela.reiniciar()
+            // CORRECAO (videos do Fixa): NAO redimensionar VirtualDisplay/
+            // ImageReader na rotacao. O vd.resize()+setSurface() fazia a
+            // captura parar de entregar quadros ("sem quadro ha 16s") nos
+            // dois modos. A captura fica nas dimensoes de nascimento e o
+            // LeitorTela normaliza a rotacao do quadro; aqui so atualizamos
+            // as dimensoes usadas pros TOQUES na tela atual.
+            if (novaLargura != largura || novaAltura != altura) {
+                largura = novaLargura; altura = novaAltura
+                LeitorTela.reiniciar()
+            }
         } catch (e: Throwable) {
             RegistroErro.registrar(this, "BotService.verificarRotacao", e)
+        }
+    }
+
+    /**
+     * Watchdog da captura: >2s sem quadro, troca a surface por um
+     * ImageReader novo (mesmas dimensoes); se insistir, recria o
+     * VirtualDisplay. Sem quadro nao ha deteccao nem assistido.
+     */
+    private fun recuperarCapturaSeTravou() {
+        val agora = System.currentTimeMillis()
+        if (ultimoQuadroMs == 0L || agora - ultimoQuadroMs < 2000) return
+        if (agora - ultimaRecuperacaoMs < 3000) return
+        ultimaRecuperacaoMs = agora
+        recuperacoes++
+        try {
+            val novoLeitor = ImageReader.newInstance(
+                capturaLargura, capturaAltura, PixelFormat.RGBA_8888, 3)
+            val vd = telaVirtual
+            if (vd != null && recuperacoes % 2 == 1) {
+                vd.setSurface(novoLeitor.surface)
+                val antigo = leitor; leitor = novoLeitor
+                try { antigo?.close() } catch (_: Throwable) {}
+            } else {
+                val proj = projecao ?: run { novoLeitor.close(); return }
+                try { telaVirtual?.release() } catch (_: Throwable) {}
+                telaVirtual = proj.createVirtualDisplay(
+                    "DunkBotTreino", capturaLargura, capturaAltura, densidade,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    novoLeitor.surface, null, null)
+                val antigo = leitor; leitor = novoLeitor
+                try { antigo?.close() } catch (_: Throwable) {}
+            }
+            RegistroErro.registrar(this, "BotService.recuperarCaptura",
+                IllegalStateException("sem quadro, recuperacao $recuperacoes"))
+        } catch (e: Throwable) {
+            RegistroErro.registrar(this, "BotService.recuperarCaptura", e)
         }
     }
 
@@ -189,13 +232,14 @@ class BotService : Service() {
                     val plano = planos[0]
                     val buffer = plano.buffer
                     if (plano.pixelStride <= 0) throw IllegalStateException("pixelStride invalido")
-                    val larguraReal = largura + (plano.rowStride - plano.pixelStride * largura) / plano.pixelStride
-                    if (larguraReal < largura || larguraReal > largura * 2)
+                    val larguraReal = capturaLargura + (plano.rowStride - plano.pixelStride * capturaLargura) / plano.pixelStride
+                    if (larguraReal < capturaLargura || larguraReal > capturaLargura * 2)
                         throw IllegalStateException("larguraReal estranha: $larguraReal")
-                    bitmap = Bitmap.createBitmap(larguraReal, altura, Bitmap.Config.ARGB_8888)
+                    bitmap = Bitmap.createBitmap(larguraReal, capturaAltura, Bitmap.Config.ARGB_8888)
                     bitmap.copyPixelsFromBuffer(buffer)
-                    quadro = if (larguraReal != largura)
-                        Bitmap.createBitmap(bitmap, 0, 0, largura, altura) else bitmap
+                    try { imagem.close() } catch (_: Throwable) {}
+                    quadro = if (larguraReal != capturaLargura)
+                        Bitmap.createBitmap(bitmap, 0, 0, capturaLargura, capturaAltura) else bitmap
 
                     ultimoQuadroMs = System.currentTimeMillis()
                     val estado = LeitorTela.ler(quadro)
@@ -283,11 +327,12 @@ class BotService : Service() {
                 } else {
                     // Sem quadro novo: mantem o dedo segurado na ultima direcao
                     // e avisa no overlay se a captura parou de entregar quadro.
+                    recuperarCapturaSeTravou()
                     if (ultimoQuadroMs > 0 &&
                         System.currentTimeMillis() - ultimoQuadroMs > 2000) {
                         val diag = "sem quadro ha " +
                             "${(System.currentTimeMillis() - ultimoQuadroMs) / 1000}s" +
-                            " | captura ${largura}x${altura}" +
+                            " | captura ${capturaLargura}x${capturaAltura} rec $recuperacoes" +
                             " | toques ${if (ToqueService.instancia != null) "SIM" else "NAO"}" +
                             " gesto ${ToqueService.estadoGesto()}"
                         handler.post { textoDecisao?.text = "TREINO sem leitura\n" + diag }
