@@ -39,6 +39,7 @@ class BotService : Service() {
         const val EXTRA_RESULTADO = "resultado"
         const val EXTRA_DADOS = "dados"
         @Volatile var rodando = false
+        @Volatile var modo: ModoBot = ModoBot.AUTOMATICO
     }
 
     private var projecao: MediaProjection? = null
@@ -65,6 +66,9 @@ class BotService : Service() {
     @Volatile private var ultimoMovDx = 0.6f
     @Volatile private var ultimoMovDy = 0f
     private var ultimaVerificacaoTela = 0L
+    private var botaoModo: Button? = null
+    private val ultimoDisparoPorAcao = mutableMapOf<Acao, Long>()
+    private var varianteCombo = 0
     @Volatile private var ultimoQuadroMs = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -123,6 +127,10 @@ class BotService : Service() {
                 "DunkBotTreino", largura, altura, metricas.densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, leitor?.surface, null, null
             ) ?: throw IllegalStateException("createVirtualDisplay retornou null")
+            modo = try {
+                ModoBot.valueOf(getSharedPreferences("dunkbot", MODE_PRIVATE)
+                    .getString("modo", ModoBot.AUTOMATICO.name) ?: ModoBot.AUTOMATICO.name)
+            } catch (_: Throwable) { ModoBot.AUTOMATICO }
             mostrarOverlay()
             LeitorTela.reiniciar()
             ativo = true; rodando = true
@@ -191,7 +199,8 @@ class BotService : Service() {
 
                     ultimoQuadroMs = System.currentTimeMillis()
                     val estado = LeitorTela.ler(quadro)
-                    val decisao = MotorDecisao.decidir(estado)
+                    val decisao = if (modo == ModoBot.ASSISTIDO)
+                        MotorAssistido.decidir(estado) else MotorDecisao.decidir(estado)
                     val ctx = when (estado.atacando) { true -> "ATAQUE"; false -> "DEFESA"; null -> "sem leitura" }
                     val hab = estado.habilidadePrincipal ?: "-"
                     // Diagnostico no overlay: quadro real, scores dos templates
@@ -201,7 +210,7 @@ class BotService : Service() {
                         " | toques ${if (ToqueService.instancia != null) "SIM" else "NAO"}" +
                         " gesto ${ToqueService.estadoGesto()}"
                     handler.post { textoDecisao?.text =
-                        "TREINO $ctx | $hab: ${decisao.acao}\n${decisao.motivo}\n$diag" }
+                        "TREINO ${modo.name} $ctx | $hab: ${decisao.acao}\n${decisao.motivo}\n$diag" }
 
                     val agora = System.currentTimeMillis()
                     val toques = ToqueService.instancia
@@ -223,17 +232,33 @@ class BotService : Service() {
                     val mov = Botoes.movimento(decisao.acao, defesaParaDireita)
                     if (mov != null) { ultimoMovDx = mov.dx; ultimoMovDy = mov.dy }
                     val raio = minOf(largura, altura) * 0.13f
-                    toques?.manterJoystick(ultimoMovDx * raio, ultimoMovDy * raio, largura, altura)
+                    if (modo == ModoBot.AUTOMATICO) {
+                        toques?.manterJoystick(ultimoMovDx * raio, ultimoMovDy * raio, largura, altura)
+                    } else {
+                        // ASSISTIDO: quem move e o Fixa. Bot nao arrasta joystick.
+                        toques?.soltarJoystick()
+                    }
 
                     // Toques de botao/combo com tempo variando leve (cooldown
                     // 800-1150ms e esperas +-25%): nada de padrao igualzinho.
-                    if (agora - ultimoToque > proximoCooldownMs) {
-                        val seq = Botoes.sequencia(decisao.acao)
+                    val cooldownAcao = when (decisao.acao) {
+                        Acao.ROUBADA -> Limiares.COOLDOWN_ROUBADA_MS
+                        Acao.NEGACAO_ABSOLUTA -> Limiares.COOLDOWN_TOCO_MS
+                        Acao.PASSADA_DO_REI -> Limiares.COOLDOWN_PASSADA_MS
+                        Acao.INFILTRAR_CARGA_ENTERRADA, Acao.GIRO_TANQUE -> Limiares.COOLDOWN_COMBO_MS
+                        else -> proximoCooldownMs
+                    }
+                    val desdeUltimoDesta = agora - (ultimoDisparoPorAcao[decisao.acao] ?: 0L)
+                    if (agora - ultimoToque > proximoCooldownMs && desdeUltimoDesta > cooldownAcao) {
+                        val seq = Botoes.sequenciaCombo(decisao.acao, varianteCombo)
                         if (seq.isNotEmpty() && toques != null) {
                             ultimoToque = agora
+                            ultimoDisparoPorAcao[decisao.acao] = agora
+                            varianteCombo++
                             proximoCooldownMs = kotlin.random.Random.nextLong(800L, 1151L)
-                            // Solta o joystick so pra tocar nos botoes...
-                            toques.pausarJoystickParaBotao()
+                            // Solta o joystick so pra tocar nos botoes
+                            // (no assistido ele ja esta solto: e do Fixa).
+                            if (modo == ModoBot.AUTOMATICO) toques.pausarJoystickParaBotao()
                             for ((ponto, espera) in seq) {
                                 val (x, y) = ponto.px(largura, altura)
                                 toques.tocar(x, y)
@@ -243,7 +268,7 @@ class BotService : Service() {
                                 if (!ativo) break
                             }
                             // ...e volta pro joystick na hora, se mexendo.
-                            if (ativo) toques.manterJoystick(
+                            if (ativo && modo == ModoBot.AUTOMATICO) toques.manterJoystick(
                                 ultimoMovDx * raio, ultimoMovDy * raio, largura, altura)
                         }
                     }
@@ -268,7 +293,7 @@ class BotService : Service() {
                         handler.post { textoDecisao?.text = "TREINO sem leitura\n" + diag }
                     }
                     val raio = minOf(largura, altura) * 0.13f
-                    ToqueService.instancia?.manterJoystick(
+                    if (modo == ModoBot.AUTOMATICO) ToqueService.instancia?.manterJoystick(
                         ultimoMovDx * raio, ultimoMovDy * raio, largura, altura)
                 }
                 Thread.sleep(120) // ~8 leituras/s: leve pro Helio G99 Ultra
@@ -280,7 +305,7 @@ class BotService : Service() {
                 // Mesmo com erro de leitura, o dedo continua segurado se
                 // mexendo (a cadeia de segmentos roda no ToqueService).
                 val raio = minOf(largura, altura) * 0.13f
-                ToqueService.instancia?.manterJoystick(
+                if (modo == ModoBot.AUTOMATICO) ToqueService.instancia?.manterJoystick(
                     ultimoMovDx * raio, ultimoMovDy * raio, largura, altura)
                 Thread.sleep(300)
             }
@@ -312,6 +337,21 @@ class BotService : Service() {
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.argb(200, 30, 30, 30)); setPadding(24, 12, 24, 12)
         }
+        botaoModo = Button(this).apply {
+            text = "MODO: ${modo.name} (tocar troca)"; textSize = 14f
+            setBackgroundColor(Color.argb(220, 30, 90, 160)); setTextColor(Color.WHITE)
+            setOnClickListener {
+                modo = if (modo == ModoBot.ASSISTIDO) ModoBot.AUTOMATICO else ModoBot.ASSISTIDO
+                text = "MODO: ${modo.name} (tocar troca)"
+                try {
+                    getSharedPreferences("dunkbot", MODE_PRIVATE).edit()
+                        .putString("modo", modo.name).apply()
+                } catch (_: Throwable) {}
+                if (modo == ModoBot.ASSISTIDO) {
+                    try { ToqueService.instancia?.soltarJoystick() } catch (_: Throwable) {}
+                }
+            }
+        }
         val cabecalho = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(barrinha, LinearLayout.LayoutParams(0,
@@ -320,7 +360,7 @@ class BotService : Service() {
         }
         painelOverlay = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(cabecalho); addView(textoDecisao); addView(parar)
+            addView(cabecalho); addView(botaoModo); addView(textoDecisao); addView(parar)
         }
         bolinhaOverlay = Button(this).apply {
             text = "BOT"; textSize = 12f

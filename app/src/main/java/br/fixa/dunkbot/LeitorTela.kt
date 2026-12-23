@@ -72,6 +72,7 @@ object LeitorTela {
     fun reiniciar() {
         ultimoAtacando = null; quadrosSemContexto = 99
         ultimaHabilidade = null; quadrosSemHabilidade = 99
+        bolaYAnterior = null
     }
 
     /** Mascara branca da caixa, amostrada na resolucao do template (1200x540). */
@@ -131,8 +132,45 @@ object LeitorTela {
     private data class LeituraCrua(
         val habilidade: String?, val scoreHab: Float,
         val atacando: Boolean?, val scoreCtx: Float,
-        val habilidadePronta: Boolean
+        val habilidadePronta: Boolean,
+        val bolaSubindo: Boolean = false,
+        val anelPerto: Boolean = false
     ) { val melhorScore get() = maxOf(scoreHab, scoreCtx) }
+
+    // Centroide anterior da bola laranja (quadro paisagem normalizado).
+    private var bolaYAnterior: Float? = null
+
+    /**
+     * Sinais de janela por cor, amostrados (barato pro Helio G99):
+     * - bolaSubindo: centroide dos pixels laranja da bola subiu rapido
+     *   entre quadros = arremesso/enterrada animando (janela do toco).
+     * - anelPerto: muitos pixels de anel azul/vermelho na faixa central
+     *   = jogadores proximos (janela de roubada/giro).
+     * Aproximacao honesta: calibra no treino, nao e deteccao perfeita.
+     */
+    private fun sinaisJanela(b: Bitmap): Pair<Boolean, Boolean> {
+        var somaY = 0L; var nBola = 0; var nAnel = 0
+        val passoX = maxOf(1, b.width / 240); val passoY = maxOf(1, b.height / 135)
+        var y = b.height / 8
+        while (y < b.height * 7 / 8) {
+            var x = b.width / 6
+            while (x < b.width * 5 / 6) {
+                val c = b.getPixel(x, y)
+                val r = Color.red(c); val g = Color.green(c); val bl = Color.blue(c)
+                if (r > 180 && g in 70..170 && bl < 90) { somaY += y; nBola++ }
+                if ((bl > 150 && r < 90 && g > 80) || (r > 170 && g < 80 && bl < 80)) nAnel++
+                x += passoX
+            }
+            y += passoY
+        }
+        val bolaSubindo = if (nBola >= 6) {
+            val cy = somaY.toFloat() / nBola / b.height
+            val anterior = bolaYAnterior
+            bolaYAnterior = cy
+            anterior != null && anterior - cy > 0.045f
+        } else { bolaYAnterior = null; false }
+        return Pair(bolaSubindo, nAnel >= 26)
+    }
 
     private fun lerCru(b: Bitmap): LeituraCrua {
         val mascaraHab = mascara(b, CAIXA_HABILIDADE)
@@ -150,12 +188,15 @@ object LeitorTela {
         )
         val scoreCtx = maxOf(scoreAtaque, scoreDefesa)
         val (r, g, bl) = mediaRegiao(b, 830, 330)
+        val (bolaSubindo, anelPerto) = sinaisJanela(b)
         return LeituraCrua(
             habilidade = if (melhorScoreHab >= 0.32f) melhorHab else null,
             scoreHab = melhorScoreHab,
             atacando = if (scoreCtx >= 0.35f) scoreAtaque > scoreDefesa else null,
             scoreCtx = scoreCtx,
-            habilidadePronta = g > 150 && g > r + 40 && g > bl + 40
+            habilidadePronta = g > 150 && g > r + 40 && g > bl + 40,
+            bolaSubindo = bolaSubindo,
+            anelPerto = anelPerto
         )
     }
 
@@ -213,7 +254,11 @@ object LeitorTela {
             quadroLargura = b.width,
             quadroAltura = b.height,
             scoreHabilidade = crua.scoreHab,
-            scoreContexto = crua.scoreCtx
+            scoreContexto = crua.scoreCtx,
+            habilidadePronta = crua.habilidadePronta,
+            bolaSubindo = crua.bolaSubindo,
+            atacanteAnimandoArremesso = crua.bolaSubindo,
+            anelPerto = crua.anelPerto
         )
     }
 }

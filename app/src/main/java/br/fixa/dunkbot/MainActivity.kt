@@ -53,6 +53,37 @@ class MainActivity : Activity() {
             text = "2c) Bateria sem restricoes"
             setOnClickListener { pedirBateriaSemRestricoes() }
         })
+        val textoModo = TextView(this).apply { textSize = 14f; setPadding(0, 20, 0, 8) }
+        fun modoSalvo(): ModoBot = try {
+            ModoBot.valueOf(getSharedPreferences("dunkbot", MODE_PRIVATE)
+                .getString("modo", ModoBot.AUTOMATICO.name) ?: ModoBot.AUTOMATICO.name)
+        } catch (_: Throwable) { ModoBot.AUTOMATICO }
+        fun mostrarModo() {
+            textoModo.text = "Modo atual: " + modoSalvo().name + "\n" +
+                "ASSISTIDO = voce move o boneco; o bot so ataca/faz combo, " +
+                "da toco e rouba bola na janela certa.\n" +
+                "AUTOMATICO = bot tipo jogador real: move quase constante, " +
+                "decide e faz os combos sozinho.\n" +
+                "(da pra trocar tambem no botao MODO da janelinha, dentro do jogo)"
+        }
+        layout.addView(textoModo)
+        layout.addView(Button(this).apply {
+            text = "Modo ASSISTIDO (eu movo, bot ataca/toco/roubada)"
+            setOnClickListener {
+                getSharedPreferences("dunkbot", MODE_PRIVATE).edit()
+                    .putString("modo", ModoBot.ASSISTIDO.name).apply()
+                BotService.modo = ModoBot.ASSISTIDO; mostrarModo()
+            }
+        })
+        layout.addView(Button(this).apply {
+            text = "Modo AUTOMATICO (bot jogador real)"
+            setOnClickListener {
+                getSharedPreferences("dunkbot", MODE_PRIVATE).edit()
+                    .putString("modo", ModoBot.AUTOMATICO.name).apply()
+                BotService.modo = ModoBot.AUTOMATICO; mostrarModo()
+            }
+        })
+        mostrarModo()
         layout.addView(Button(this).apply {
             text = "3) Iniciar bot de treino"
             setOnClickListener { iniciar() }
