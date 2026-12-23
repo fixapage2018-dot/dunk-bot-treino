@@ -9,7 +9,7 @@ android {
         applicationId = "br.fixa.dunkbot"
         minSdk = 26
         targetSdk = 34
-        versionCode = 19
+        versionCode = 20
         versionName = "0.15-treino-portao-partida"
     }
     buildTypes { release { isMinifyEnabled = false } }

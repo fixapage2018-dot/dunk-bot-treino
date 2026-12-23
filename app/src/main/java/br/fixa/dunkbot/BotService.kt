@@ -159,6 +159,7 @@ class BotService : Service() {
             mostrarOverlay()
             LeitorTela.reiniciar(); Comportamento.reiniciar(); Repertorio.reiniciar()
             PortaoPartida.reiniciar() // nasce FECHADO: menu nao recebe clique
+            RelatorioSessao.iniciar(modo) // log da sessao pro relatorio do Fixa
             ativo = true; rodando = true
             executor.execute { laco() }
         } catch (e: Throwable) {
@@ -294,6 +295,7 @@ class BotService : Service() {
                     // cortar, deslizar) - NAO so pra frente.
                     val mov = Comportamento.direcao(estado, agora)
                     ultimoMovDx = mov.dx; ultimoMovDy = mov.dy
+                    RelatorioSessao.quadro(modo, estado, decisao, podeClicar, mov.dx, mov.dy)
                     val raio = minOf(largura, altura) * 0.13f
                     if (modo == ModoBot.AUTOMATICO && PortaoPartida.podeMover()) {
                         toques?.manterJoystick(ultimoMovDx * raio, ultimoMovDy * raio, largura, altura)
@@ -330,14 +332,17 @@ class BotService : Service() {
                             // Solta o joystick so pra tocar nos botoes
                             // (no assistido ele ja esta solto: e do Fixa).
                             if (modo == ModoBot.AUTOMATICO) toques.pausarJoystickParaBotao()
+                            val coordsAcao = mutableListOf<Pair<Float, Float>>()
                             for ((ponto, espera) in seq) {
                                 val (x, y) = ponto.px(largura, altura)
+                                coordsAcao.add(x to y)
                                 toques.tocar(x, y)
                                 val esperaHumana = (espera *
                                     kotlin.random.Random.nextDouble(0.8, 1.25)).toLong()
                                 Thread.sleep(esperaHumana)
                                 if (!ativo) break
                             }
+                            RelatorioSessao.acaoDisparada(decisao.acao, decisao.motivo, coordsAcao)
                             // ...e volta pro joystick na hora, se mexendo.
                             if (ativo && modo == ModoBot.AUTOMATICO) toques.manterJoystick(
                                 ultimoMovDx * raio, ultimoMovDy * raio, largura, altura)
@@ -373,6 +378,7 @@ class BotService : Service() {
                             " tela ${largura}x${altura}" +
                             " | toques ${if (ToqueService.instancia != null) "SIM" else "NAO"}" +
                             " gesto ${ToqueService.estadoGesto()}\n" + causa
+                        RelatorioSessao.semQuadro(causa)
                         handler.post { textoDecisao?.text =
                             "TREINO aguardando partida (sem quadro) - zero cliques\n" + diag }
                     }
@@ -421,6 +427,7 @@ class BotService : Service() {
             setBackgroundColor(Color.argb(220, 30, 90, 160)); setTextColor(Color.WHITE)
             setOnClickListener {
                 modo = if (modo == ModoBot.ASSISTIDO) ModoBot.AUTOMATICO else ModoBot.ASSISTIDO
+                RelatorioSessao.evento("MODO TROCADO para ${modo.name}")
                 text = "MODO: ${modo.name} (tocar troca)"
                 try {
                     getSharedPreferences("dunkbot", MODE_PRIVATE).edit()
@@ -507,6 +514,7 @@ class BotService : Service() {
     private fun pararTudo() {
         // v7: idempotente e blindado - chamar duas vezes (PARAR + onStop da
         // projecao + onDestroy) nao pode crashar.
+        if (ativo) RelatorioSessao.evento("SESSAO ENCERRADA (PARAR)")
         ativo = false; rodando = false
         try { ToqueService.instancia?.soltarJoystick() } catch (_: Throwable) {}
         try {

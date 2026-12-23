@@ -229,6 +229,7 @@ class ToqueService : AccessibilityService() {
             RegistroErro.registrar(this, "ToqueService.despachar", e); false
         }
         ultimoGesto = if (ok) "ok" else "recusado"
+        if (!ok) RelatorioSessao.gesto("recusado")
         if (!ok) {
             strokeAtual = null; segmentoEmAndamento = false; soltando = false
             agendarRetomada()
@@ -246,7 +247,7 @@ class ToqueService : AccessibilityService() {
 
     private val callback = object : GestureResultCallback() {
         override fun onCompleted(gestureDescription: GestureDescription) {
-          ultimoCallbackMs = System.currentTimeMillis(); ultimoGesto = "ok"
+          ultimoCallbackMs = System.currentTimeMillis(); ultimoGesto = "ok"; RelatorioSessao.gesto("ok")
           try {
             synchronized(trava) {
                 segmentoEmAndamento = false
@@ -269,7 +270,7 @@ class ToqueService : AccessibilityService() {
         }
 
         override fun onCancelled(gestureDescription: GestureDescription) {
-          ultimoCallbackMs = System.currentTimeMillis(); ultimoGesto = "cancelado"
+          ultimoCallbackMs = System.currentTimeMillis(); ultimoGesto = "cancelado"; RelatorioSessao.gesto("cancelado")
           try {
             synchronized(trava) {
                 segmentoEmAndamento = false; soltando = false; strokeAtual = null

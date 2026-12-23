@@ -92,6 +92,10 @@ class MainActivity : Activity() {
             setOnClickListener { iniciar() }
         })
         layout.addView(Button(this).apply {
+            text = "4) Gerar relatorio da sessao (.md em Downloads + compartilhar)"
+            setOnClickListener { gerarRelatorio() }
+        })
+        layout.addView(Button(this).apply {
             text = "Limpar registro de erro"
             setOnClickListener { RegistroErro.limpar(this@MainActivity); atualizarDiagnostico() }
         })
@@ -105,6 +109,27 @@ class MainActivity : Activity() {
     }
 
     override fun onResume() { super.onResume(); atualizarDiagnostico() }
+
+    /** Relatorio de sessao (ideia do Fixa): salva .md em Downloads e abre
+     *  o compartilhar pra ele mandar o arquivo pra mano analisar. */
+    private fun gerarRelatorio() {
+        if (!RelatorioSessao.temSessao) {
+            Toast.makeText(this, "Nenhuma sessao ainda: inicie o bot e jogue uma partida primeiro.",
+                Toast.LENGTH_LONG).show(); return
+        }
+        val uri = RelatorioSessao.salvar(this)
+        if (uri == null) {
+            Toast.makeText(this, "Nao consegui salvar o relatorio.", Toast.LENGTH_LONG).show(); return
+        }
+        Toast.makeText(this, "Relatorio salvo em Downloads. Compartilhe pra mandar pra mano.",
+            Toast.LENGTH_LONG).show()
+        try {
+            startActivity(Intent.createChooser(
+                RelatorioSessao.intentCompartilhar(uri), "Mandar relatorio da sessao"))
+        } catch (e: Throwable) {
+            RegistroErro.registrar(this, "MainActivity.gerarRelatorio", e)
+        }
+    }
 
     private fun acessibilidadeLigadaNasConfiguracoes(): Boolean {
         val ligados = Settings.Secure.getString(
