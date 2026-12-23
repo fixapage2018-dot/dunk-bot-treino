@@ -28,14 +28,22 @@ object LeitorTela {
         val bits: BooleanArray
         val total: Int
         init {
-            val bytes = Base64.decode(b64, Base64.DEFAULT)
-            bits = BooleanArray(largura * altura)
+            // v7: template defeituoso vira template vazio, nunca
+            // ExceptionInInitializerError derrubando o processo.
+            var decodificado = BooleanArray(0)
             var n = 0
-            for (i in bits.indices) {
-                val b = bytes[i / 8].toInt()
-                bits[i] = (b shr (7 - i % 8)) and 1 == 1
-                if (bits[i]) n++
+            try {
+                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                decodificado = BooleanArray(largura * altura)
+                for (i in decodificado.indices) {
+                    val b = bytes.getOrNull(i / 8)?.toInt() ?: 0
+                    decodificado[i] = (b shr (7 - i % 8)) and 1 == 1
+                    if (decodificado[i]) n++
+                }
+            } catch (_: Throwable) {
+                decodificado = BooleanArray(largura * altura); n = 0
             }
+            bits = decodificado
             total = n
         }
     }
@@ -119,6 +127,7 @@ object LeitorTela {
     }
 
     fun ler(b: Bitmap): EstadoJogo {
+        if (b.isRecycled || b.width <= 0 || b.height <= 0) return EstadoJogo()
         // Habilidade/personagem ativo pelo rotulo (98% no teste offline).
         val mascaraHab = mascara(b, CAIXA_HABILIDADE)
         var melhorHab: String? = null
