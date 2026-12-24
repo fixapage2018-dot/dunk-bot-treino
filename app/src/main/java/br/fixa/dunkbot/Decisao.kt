@@ -31,6 +31,10 @@ data class EstadoJogo(
     // agir sobre posicao velha era correr/pular atras de fantasma.
     val euNesteQuadro: Boolean = false,
     val oponenteX: Float = -1f, val oponenteY: Float = -1f,
+    // Circulo de marcacao VISTO neste quadro (false = posicao prevista
+    // pelo tracking). Toco/roubada so com true + perto confirmado;
+    // movimento pode usar a previsao (nao some por 1 quadro falho).
+    val oponenteNesteQuadro: Boolean = false,
     val bolaX: Float = -1f, val bolaY: Float = -1f,
     val oponentePerto: Boolean = false,     // centroide do anel oposto perto do meu
     val bolaPertoDeMim: Boolean = false,
@@ -44,7 +48,8 @@ data class EstadoJogo(
     fun resumoEntidades(): String {
         fun pos(x: Float, y: Float) =
             if (x < 0f) "nao vi" else "(%.2f,%.2f)".format(x, y)
-        return "vejo eu ${pos(euX, euY)} oponente ${pos(oponenteX, oponenteY)}" +
+        return "vejo eu ${pos(euX, euY)}${if (euX >= 0f && !euNesteQuadro) "~rastreado" else ""}" +
+            " oponente ${pos(oponenteX, oponenteY)}${if (oponenteX >= 0f && !oponenteNesteQuadro) "~rastreado" else ""}" +
             (if (oponentePerto) " PERTO" else "") +
             " icone-bola ${pos(iconeBolaX, iconeBolaY)}" +
             (if (euComBola) " EU COM BOLA" else if (companheiroComBola) " companheiro com bola" else "")
@@ -103,7 +108,7 @@ object ConfirmacaoOponente {
 
     fun atualizar(e: EstadoJogo): Boolean {
         val dist = distancia(e)
-        val pertoDeVerdade = e.euNesteQuadro && dist in 0f..DIST_MAX
+        val pertoDeVerdade = e.euNesteQuadro && e.oponenteNesteQuadro && dist in 0f..DIST_MAX
         if (!pertoDeVerdade) {
             seguidos = 0; ultimoX = -1f; ultimoY = -1f
             return false

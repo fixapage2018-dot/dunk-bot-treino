@@ -1,0 +1,138 @@
+package br.fixa.dunkbot
+
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import java.io.File
+import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+/**
+ * Dataset da sessao (prova modelo-leve: falta quadros de varias quadras
+ * rotulados pra treinar CNN de verdade). O app salva uma AMOSTRA leve de
+ * quadros em partida (1 a cada ~3s, 600x270 JPEG, teto de [MAX_QUADROS])
+ * com um indice .csv do que o bot enxergou em cada um. Ao gerar o
+ * relatorio, os quadros vao junto num .zip em Downloads, prontos pro
+ * Fixa mandar pra mano rotular (anel/marcacao/icone/jogadores).
+ */
+object QuadrosSessao {
+    private const val MAX_QUADROS = 90
+    private const val INTERVALO_MS = 3000L
+    private var ultimoSalvoMs = 0L
+    private var contador = 0
+    @Volatile var totalSalvos = 0
+        private set
+
+    private fun pasta(contexto: Context) = File(contexto.filesDir, "quadros-sessao")
+
+    /** Nova sessao: limpa quadros da anterior (so a ultima partida fica). */
+    fun iniciar(contexto: Context) {
+        try {
+            pasta(contexto).deleteRecursively()
+            pasta(contexto).mkdirs()
+        } catch (_: Throwable) {}
+        ultimoSalvoMs = 0L; contador = 0; totalSalvos = 0
+    }
+
+    /**
+     * Oferece um quadro; salva so se passou o intervalo e nao bateu o teto.
+     * Chamar so com portao de partida aberto (quadro de menu nao vira dataset).
+     */
+    fun oferecer(contexto: Context, quadro: Bitmap, modo: ModoBot,
+                 estado: EstadoJogo, decisao: Decisao) {
+        val agora = System.currentTimeMillis()
+        if (agora - ultimoSalvoMs < INTERVALO_MS || contador >= MAX_QUADROS) return
+        if (quadro.isRecycled || quadro.width <= 0 || quadro.height <= 0) return
+        ultimoSalvoMs = agora
+        try {
+            val dir = pasta(contexto); dir.mkdirs()
+            contador++
+            val nome = "quadro-%03d.jpg".format(contador)
+            // Metade da captura (600x270): leve pra mandar, suficiente pra rotular.
+            val pequeno = Bitmap.createScaledBitmap(
+                quadro, maxOf(1, quadro.width / 2), maxOf(1, quadro.height / 2), true)
+            try {
+                FileOutputStream(File(dir, nome)).use {
+                    pequeno.compress(Bitmap.CompressFormat.JPEG, 70, it)
+                }
+            } finally {
+                if (pequeno !== quadro) try { pequeno.recycle() } catch (_: Throwable) {}
+            }
+            val ctx = when (estado.atacando) { true -> "ATAQUE"; false -> "DEFESA"; null -> "SEM_LEITURA" }
+            fun pos(x: Float, y: Float) = if (x < 0f) "" else "%.3f;%.3f".format(x, y)
+            val linha = "$nome;${SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(agora))};" +
+                "$modo;$ctx;eu=${pos(estado.euX, estado.euY)};" +
+                "euVisto=${estado.euNesteQuadro};oponente=${pos(estado.oponenteX, estado.oponenteY)};" +
+                "oponenteVisto=${estado.oponenteNesteQuadro};iconeBola=${pos(estado.iconeBolaX, estado.iconeBolaY)};" +
+                "decisao=${decisao.acao}\n"
+            val indice = File(dir, "indice.csv")
+            if (!indice.exists()) indice.writeText(
+                "arquivo;hora;modo;contexto;eu;euVisto;oponente;oponenteVisto;iconeBola;decisao\n")
+            indice.appendText(linha)
+            totalSalvos = contador
+        } catch (_: Throwable) { /* dataset nunca derruba o bot */ }
+    }
+
+    /**
+     * Empacota quadros+indice num .zip em Downloads e devolve a Uri
+     * (null se nao ha quadro salvo). Mesmo caminho do relatorio.
+     */
+    fun exportarZip(contexto: Context): Uri? {
+        val dir = pasta(contexto)
+        val arquivos = dir.listFiles()?.filter { it.isFile && it.length() > 0 }
+            ?.sortedBy { it.name } ?: return null
+        if (arquivos.none { it.name.endsWith(".jpg") }) return null
+        val nome = "quadros-dunkbot-" +
+            SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date()) + ".zip"
+        return try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val valores = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, nome)
+                    put(MediaStore.Downloads.MIME_TYPE, "application/zip")
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                }
+                val uri = contexto.contentResolver.insert(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI, valores) ?: return null
+                val saida = contexto.contentResolver.openOutputStream(uri) ?: return null
+                ZipOutputStream(saida).use { zip ->
+                    for (f in arquivos) {
+                        zip.putNextEntry(ZipEntry(f.name))
+                        f.inputStream().use { it.copyTo(zip) }
+                        zip.closeEntry()
+                    }
+                }
+                uri
+            } else {
+                val arquivo = File(contexto.getExternalFilesDir(null), nome)
+                ZipOutputStream(FileOutputStream(arquivo)).use { zip ->
+                    for (f in arquivos) {
+                        zip.putNextEntry(ZipEntry(f.name))
+                        f.inputStream().use { it.copyTo(zip) }
+                        zip.closeEntry()
+                    }
+                }
+                Uri.fromFile(arquivo)
+            }
+        } catch (_: Throwable) { null }
+    }
+
+    /** Compartilhar relatorio + zip de quadros juntos (2 arquivos). */
+    fun intentCompartilharTudo(relatorio: Uri, quadros: Uri?): Intent {
+        if (quadros == null) return RelatorioSessao.intentCompartilhar(relatorio)
+        return Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "*/*"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(relatorio, quadros))
+            putExtra(Intent.EXTRA_SUBJECT, "Relatorio + quadros da sessao DunkBot")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+}

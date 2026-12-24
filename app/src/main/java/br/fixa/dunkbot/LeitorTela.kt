@@ -73,8 +73,7 @@ object LeitorTela {
         ultimoAtacando = null; quadrosSemContexto = 99
         ultimaHabilidade = null; quadrosSemHabilidade = 99
         bolaYAnterior = null
-        euAnteriorX = -1f; euAnteriorY = -1f; quadrosSemEu = 99
-        alvoAnteriorX = -1f; alvoAnteriorY = -1f
+        rastreadorEu.reiniciar(); rastreadorAlvo.reiniciar()
     }
 
     /** Mascara branca da caixa, amostrada na resolucao do template (1200x540). */
@@ -144,15 +143,17 @@ object LeitorTela {
         val vermelhoX: Float = -1f, val vermelhoY: Float = -1f,
         val bolaX: Float = -1f, val bolaY: Float = -1f,
         val iconeBolaX: Float = -1f, val iconeBolaY: Float = -1f,
-        val euNesteQuadro: Boolean = false
+        val euNesteQuadro: Boolean = false,
+        val oponenteNesteQuadro: Boolean = false
     ) { val melhorScore get() = maxOf(scoreHab, scoreCtx) }
 
     // Centroide anterior da bola laranja (quadro paisagem normalizado).
     private var bolaYAnterior: Float? = null
-    // Continuidade do anel: visto ha poucos quadros mantem 'eu'
-    private var euAnteriorX = -1f; private var euAnteriorY = -1f
-    private var quadrosSemEu = 99
-    private var alvoAnteriorX = -1f; private var alvoAnteriorY = -1f
+    // Tracking com continuidade + previsao (Rastreamento.kt): meu anel
+    // e circulo de marcacao nao somem por 1 quadro falho, e candidato
+    // longe da previsao nao teleporta o alvo.
+    private val rastreadorEu = RastreadorAlvo()
+    private val rastreadorAlvo = RastreadorAlvo()
 
     /**
      * Sinais de janela por cor, amostrados (barato pro Helio G99):
@@ -168,7 +169,7 @@ object LeitorTela {
         val vermelhoX: Float, val vermelhoY: Float,
         val bolaX: Float, val bolaY: Float,
         val iconeBolaX: Float, val iconeBolaY: Float,
-        val euNesteQuadro: Boolean
+        val euNesteQuadro: Boolean, val oponenteNesteQuadro: Boolean
     )
 
     // Componentes por cor+formato (prova offline no video do Fixa):
@@ -242,38 +243,63 @@ object LeitorTela {
         // anel do quadro anterior vence linha de quadra/HUD distante).
         val melhor = cands.maxByOrNull { c ->
             var sc = c.score * (0.6f + c.y)
-            if (euAnteriorX >= 0f) {
-                val d = kotlin.math.hypot(c.x - euAnteriorX, c.y - euAnteriorY)
+            val (px, py) = rastreadorEu.previsao()
+            if (px >= 0f) {
+                val d = kotlin.math.hypot(c.x - px, c.y - py)
                 if (d < 0.18f) sc *= 2.5f
             }
             sc
         }
-        val eu: FloatArray? = if (melhor != null) {
-            euAnteriorX = melhor.x; euAnteriorY = melhor.y; quadrosSemEu = 0
-            floatArrayOf(melhor.x, melhor.y)
-        } else if (euAnteriorX >= 0f && quadrosSemEu < 6) {
-            quadrosSemEu++
-            floatArrayOf(euAnteriorX, euAnteriorY) // continuidade, nao cegueira
-        } else { euAnteriorX = -1f; euAnteriorY = -1f; null }
+        val (euTx, euTy, euVisto) = rastreadorEu.atualizar(melhor?.x, melhor?.y)
+        val eu: FloatArray? = if (euTx >= 0f) floatArrayOf(euTx, euTy) else null
         // Oponente-alvo: CIRCULO DE MARCACAO (info do Fixa: na defesa fica
         // um circulo embaixo do oponente que ele marca; guias: cone verde/
         // elipse do matchup). Prova offline analise/marcacao: elipse
         // vermelha/rosa oca nucleo ~(190-214,0-10,49-80), 68/90 quadros
         // de defesa (76%) com anel certo, 5% FP. Pode haver 2 aneis:
         // alvo = mais perto do meu anel + continuidade do alvo anterior.
-        val vermelhos = if (eu == null) emptyList() else
+        val gw = b.width / 2; val gh = b.height / 2
+        val vermelhosCrus = if (eu == null) emptyList() else
             componentes(b) { r, g, bl -> r > 165 && g < 75 && bl < 135 && r > g + 110 && r > bl + 80 }
-                .filter { it[0] in 0.06f..0.84f && it[1] in 0.324f..0.935f &&
-                    it[2] in 0.018f..0.117f && it[3] in 0.009f..0.089f &&
-                    it[2] / maxOf(it[3], 0.001f) >= 0.77f && it[4] in 6f..275f &&
-                    !(it[0] < 0.225f && it[1] > 0.59f) && // joystick
-                    !(it[0] > 0.79f && it[1] > 0.53f) }   // botoes direita
-        val op = if (eu == null) null else vermelhos.minByOrNull {
-            var d = kotlin.math.hypot(it[0] - eu[0], it[1] - eu[1])
-            if (alvoAnteriorX >= 0f &&
-                kotlin.math.hypot(it[0] - alvoAnteriorX, it[1] - alvoAnteriorY) < 0.15f) d *= 0.5f
-            d }
-        if (op != null) { alvoAnteriorX = op[0]; alvoAnteriorY = op[1] }
+                .filter { c ->
+                    // Preenchimento: anel e oco/fino; bloco cheio (botao/
+                    // banner/faixa rosa) rejeita - filtro da prova que o
+                    // Kotlin nao tinha portado.
+                    val fill = c[4] / maxOf(1f, (c[2] * gw) * (c[3] * gh))
+                    c[0] in 0.06f..0.84f && c[1] in 0.324f..0.935f &&
+                    c[2] in 0.015f..0.117f && c[3] in 0.009f..0.089f &&
+                    c[2] / maxOf(c[3], 0.001f) >= 0.77f && c[4] in 4f..275f &&
+                    fill <= 0.62f && !(c[4] * 4f > 500f && fill > 0.33f) &&
+                    !(c[0] < 0.225f && c[1] > 0.59f) && // joystick
+                    !(c[0] > 0.79f && c[1] > 0.53f) }   // botoes direita
+        // Fusao de fragmentos do mesmo anel (pes cortam em arcos):
+        // |dy|<=0,067 e |dx|<=0,079, centroide ponderado por area.
+        val vermelhos = mutableListOf<FloatArray>()
+        for (c in vermelhosCrus.sortedByDescending { it[4] }) {
+            val junto = vermelhos.firstOrNull {
+                kotlin.math.abs(it[1] - c[1]) <= 0.067f &&
+                kotlin.math.abs(it[0] - c[0]) <= 0.079f }
+            if (junto == null) vermelhos.add(c.copyOf()) else {
+                val tot = junto[4] + c[4]
+                junto[0] = (junto[0] * junto[4] + c[0] * c[4]) / tot
+                junto[1] = (junto[1] * junto[4] + c[1] * c[4]) / tot
+                junto[4] = tot
+            }
+        }
+        // Alvo: com rastro ativo, so candidato perto da previsao conta
+        // (outro anel vermelho longe nao rouba o alvo); sem rastro, o
+        // mais perto do meu anel.
+        val (alvoPx, alvoPy) = rastreadorAlvo.previsao()
+        val opCand = if (eu == null) null else if (alvoPx >= 0f)
+            vermelhos.filter {
+                kotlin.math.hypot(it[0] - alvoPx, it[1] - alvoPy) <= 0.28f
+            }.minByOrNull {
+                kotlin.math.hypot(it[0] - eu[0], it[1] - eu[1]) +
+                0.7f * kotlin.math.hypot(it[0] - alvoPx, it[1] - alvoPy) }
+        else vermelhos.minByOrNull {
+            kotlin.math.hypot(it[0] - eu[0], it[1] - eu[1]) }
+        val (opTx, opTy, opVisto) = rastreadorAlvo.atualizar(opCand?.get(0), opCand?.get(1))
+        val op: FloatArray? = if (opTx >= 0f) floatArrayOf(opTx, opTy) else null
         val bolas = componentes(b) { r, g, bl -> r > 210 && g in 100..185 && bl < 80 }
             .filter { it[0] in 0.06f..0.94f && it[1] in 0.10f..0.95f && it[4] in 2f..40f }
         val bola = bolas.maxByOrNull { it[4] }
@@ -311,7 +337,7 @@ object LeitorTela {
             op?.get(0) ?: -1f, op?.get(1) ?: -1f,
             bola?.get(0) ?: -1f, bolaY,
             icone?.get(0) ?: -1f, icone?.get(1) ?: -1f,
-            melhor != null)
+            euVisto, opVisto)
     }
 
     private fun lerCru(b: Bitmap): LeituraCrua {
@@ -343,7 +369,8 @@ object LeitorTela {
             vermelhoX = s.vermelhoX, vermelhoY = s.vermelhoY,
             bolaX = s.bolaX, bolaY = s.bolaY,
             iconeBolaX = s.iconeBolaX, iconeBolaY = s.iconeBolaY,
-            euNesteQuadro = s.euNesteQuadro
+            euNesteQuadro = s.euNesteQuadro,
+            oponenteNesteQuadro = s.oponenteNesteQuadro
         )
     }
 
@@ -421,6 +448,7 @@ object LeitorTela {
             anelPerto = oponentePerto,
             euX = euX, euY = euY, euNesteQuadro = atacando != null && crua.euNesteQuadro,
             oponenteX = opX, oponenteY = opY,
+            oponenteNesteQuadro = atacando != null && crua.oponenteNesteQuadro,
             bolaX = crua.bolaX, bolaY = crua.bolaY,
             oponentePerto = oponentePerto,
             bolaPertoDeMim = perto(euX, euY, crua.bolaX, crua.bolaY, 0.16f),

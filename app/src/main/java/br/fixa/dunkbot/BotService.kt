@@ -153,6 +153,7 @@ class BotService : Service() {
             LeitorTela.reiniciar(); Comportamento.reiniciar(); Repertorio.reiniciar()
             PortaoPartida.reiniciar(); ConfirmacaoOponente.reiniciar() // nasce FECHADO: menu nao recebe clique
             RelatorioSessao.iniciar(modo) // log da sessao pro relatorio do Fixa
+            QuadrosSessao.iniciar(this) // dataset: amostra de quadros da partida
             ativo = true; rodando = true
             executor.execute { laco() }
         } catch (e: Throwable) {
@@ -278,6 +279,10 @@ class BotService : Service() {
                         Comportamento.direcao(estado) else null
                     RelatorioSessao.quadro(modo, estado, decisao, podeClicar,
                         mov?.dx ?: 0f, mov?.dy ?: 0f)
+                    // Dataset: 1 quadro a cada ~3s SO em partida (portao
+                    // aberto), leve, junto do relatorio pro Fixa mandar.
+                    if (PortaoPartida.aberto)
+                        QuadrosSessao.oferecer(this, quadro, modo, estado, decisao)
                     val raio = minOf(largura, altura) * 0.13f
                     if (modo == ModoBot.AUTOMATICO && podeClicar && mov != null) {
                         toques?.manterJoystick(mov.dx * raio, mov.dy * raio, largura, altura)

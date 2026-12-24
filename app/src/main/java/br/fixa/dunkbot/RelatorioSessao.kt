@@ -151,7 +151,8 @@ object RelatorioSessao {
                     "portao=${if (PortaoPartida.aberto) "ABERTO" else "fechado"} podeClicar=$podeClicar " +
                     "hab=${estado.habilidadePrincipal ?: "-"} scores hab=%.2f ctx=%.2f ".format(
                         estado.scoreHabilidade, estado.scoreContexto) +
-                    "eu=${pos(estado.euX, estado.euY)} oponente=${pos(estado.oponenteX, estado.oponenteY)}" +
+                    "eu=${pos(estado.euX, estado.euY)}${if (estado.euX >= 0f && !estado.euNesteQuadro) "~rastreado" else ""} " +
+                    "oponente=${pos(estado.oponenteX, estado.oponenteY)}${if (estado.oponenteX >= 0f && !estado.oponenteNesteQuadro) "~rastreado" else ""}" +
                     (if (estado.oponentePerto) " PERTO" else "") +
                     " iconeBola=${pos(estado.iconeBolaX, estado.iconeBolaY)}" +
                     (if (estado.euComBola) " EU-COM-BOLA" else if (estado.companheiroComBola) " companheiro-com-bola" else "") +
@@ -235,8 +236,9 @@ object RelatorioSessao {
             sb.appendLine("- Quadros lidos: $quadros")
             sb.appendLine()
             sb.appendLine("## Resumo - o que ele detectou")
-            sb.appendLine("- Meu anel visto: $quadrosComAnel quadros (${pct(quadrosComAnel)})")
-            sb.appendLine("- Oponente visto: $quadrosComOponente quadros (${pct(quadrosComOponente)})")
+            sb.appendLine("- Meu anel visto/rastreado: $quadrosComAnel quadros (${pct(quadrosComAnel)})")
+            sb.appendLine("- Oponente visto/rastreado: $quadrosComOponente quadros (${pct(quadrosComOponente)})")
+            sb.appendLine("- Quadros da sessao salvos p/ dataset: ${QuadrosSessao.totalSalvos} (zip junto do relatorio)")
             sb.appendLine("- Icone de bola visto: $quadrosComIconeBola quadros (${pct(quadrosComIconeBola)})")
             sb.appendLine("- Portao de partida aberto: $quadrosPortaoAberto quadros (${pct(quadrosPortaoAberto)})")
             sb.appendLine("- Contexto: ataque $quadrosAtaque, defesa $quadrosDefesa, sem leitura $quadrosSemLeitura")

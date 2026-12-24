@@ -41,12 +41,13 @@ object Comportamento {
 
     /**
      * Direcao do joystick neste quadro, ou null = PARADO (soltar joystick).
-     * So retorna direcao com alvo percebido NESTE quadro: meu anel confirmado
-     * agora (nao o anel segurado por continuidade da leitura) + alvo.
+     * Alvo percebido = visto agora OU rastreado com previsao (tracking:
+     * 1 quadro falho nao para o boneco; rastro velho morre sozinho no
+     * RastreadorAlvo). Sem rastro nenhum: parado, nunca fase aleatoria.
      */
     fun direcao(e: EstadoJogo): Botoes.Movimento? {
-        // Sem contexto de partida ou sem meu anel neste quadro: parado.
-        if (e.atacando == null || e.euX < 0f || !e.euNesteQuadro) {
+        // Sem contexto de partida ou sem meu anel (nem rastreado): parado.
+        if (e.atacando == null || e.euX < 0f) {
             ultimoAlvo = "PARADO_SEM_ALVO"; return null
         }
         return if (e.atacando == false) direcaoDefesa(e) else direcaoAtaque(e)

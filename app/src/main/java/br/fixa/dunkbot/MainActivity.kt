@@ -92,7 +92,7 @@ class MainActivity : Activity() {
             setOnClickListener { iniciar() }
         })
         layout.addView(Button(this).apply {
-            text = "4) Gerar relatorio da sessao (.md em Downloads + compartilhar)"
+            text = "4) Gerar relatorio + quadros da sessao (Downloads + compartilhar)"
             setOnClickListener { gerarRelatorio() }
         })
         layout.addView(Button(this).apply {
@@ -121,11 +121,15 @@ class MainActivity : Activity() {
         if (uri == null) {
             Toast.makeText(this, "Nao consegui salvar o relatorio.", Toast.LENGTH_LONG).show(); return
         }
-        Toast.makeText(this, "Relatorio salvo em Downloads. Compartilhe pra mandar pra mano.",
+        val uriQuadros = QuadrosSessao.exportarZip(this)
+        Toast.makeText(this, if (uriQuadros != null)
+            "Relatorio + quadros salvos em Downloads. Compartilhe os 2 pra mandar pra mano."
+            else "Relatorio salvo em Downloads. Compartilhe pra mandar pra mano.",
             Toast.LENGTH_LONG).show()
         try {
             startActivity(Intent.createChooser(
-                RelatorioSessao.intentCompartilhar(uri), "Mandar relatorio da sessao"))
+                QuadrosSessao.intentCompartilharTudo(uri, uriQuadros),
+                "Mandar relatorio + quadros da sessao"))
         } catch (e: Throwable) {
             RegistroErro.registrar(this, "MainActivity.gerarRelatorio", e)
         }
