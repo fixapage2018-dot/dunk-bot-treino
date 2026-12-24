@@ -28,7 +28,17 @@ object RelatorioSessao {
     private val linhas = StringBuilder()
     private var inicioMs = 0L
     private var ultimoLogQuadroMs = 0L
-    private var ultimaAssinatura = ""
+    private var ultimaAssinatura = 0
+
+    // Velocidade do laco (v27): tempo por quadro captura/deteccao/total
+    // e intervalo entre quadros (fps real). Media + pior + histograma
+    // do total pra p95 aproximado. E ISSO que diz se a deteccao esta
+    // em dezenas de ms no Redmi de verdade.
+    private var somaCapturaMs = 0.0; private var somaDeteccaoMs = 0.0
+    private var somaTotalMs = 0.0; private var piorTotalMs = 0f
+    private var piorDeteccaoMs = 0f
+    private var somaIntervaloMs = 0.0; private var intervalos = 0L
+    private val histTotal = LongArray(7) // <10,10-20,20-33,33-50,50-80,80-120,120+ ms
 
     // Contadores do resumo
     private var quadros = 0L
@@ -56,6 +66,7 @@ object RelatorioSessao {
         var quadros = 0L; var comAnel = 0L; var comOponente = 0L
         var comIconeBola = 0L; var portaoAberto = 0L
         var ataque = 0L; var defesa = 0L; var semLeitura = 0L
+        var somaTotalMs = 0.0; var piorTotalMs = 0f; var somaIntervaloMs = 0.0; var intervalos = 0L
         var toques = 0L; var gestosOk = 0L; var gestosCancelados = 0L; var gestosRecusados = 0L
         val acoes = mutableMapOf<String, Int>()
         val decisoes = mutableMapOf<String, Int>()
@@ -74,7 +85,10 @@ object RelatorioSessao {
         synchronized(trava) {
             linhas.setLength(0)
             inicioMs = System.currentTimeMillis()
-            ultimoLogQuadroMs = 0; ultimaAssinatura = ""
+            ultimoLogQuadroMs = 0; ultimaAssinatura = 0
+            somaCapturaMs = 0.0; somaDeteccaoMs = 0.0; somaTotalMs = 0.0
+            piorTotalMs = 0f; piorDeteccaoMs = 0f
+            somaIntervaloMs = 0.0; intervalos = 0; histTotal.fill(0)
             quadros = 0; quadrosComAnel = 0; quadrosComOponente = 0
             quadrosComIconeBola = 0; quadrosPortaoAberto = 0
             quadrosAtaque = 0; quadrosDefesa = 0; quadrosSemLeitura = 0
@@ -109,7 +123,9 @@ object RelatorioSessao {
      * (a cada 500ms ou quando a assinatura muda: contexto/portao/anel/acao).
      */
     fun quadro(modo: ModoBot, estado: EstadoJogo, decisao: Decisao,
-               podeClicar: Boolean, movDx: Float, movDy: Float) {
+               podeClicar: Boolean, movDx: Float, movDy: Float,
+               capturaMs: Float = -1f, deteccaoMs: Float = -1f,
+               totalMs: Float = -1f, intervaloMs: Float = -1f) {
         val agora = System.currentTimeMillis()
         synchronized(trava) {
             if (!temSessao) return
@@ -138,10 +154,32 @@ object RelatorioSessao {
                 true -> st.ataque++; false -> st.defesa++; null -> st.semLeitura++
             }
             st.decisoes[decisao.acao.name] = (st.decisoes[decisao.acao.name] ?: 0) + 1
+            if (totalMs >= 0f) {
+                somaCapturaMs += capturaMs; somaDeteccaoMs += deteccaoMs
+                somaTotalMs += totalMs
+                if (totalMs > piorTotalMs) piorTotalMs = totalMs
+                if (deteccaoMs > piorDeteccaoMs) piorDeteccaoMs = deteccaoMs
+                histTotal[when {
+                    totalMs < 10f -> 0; totalMs < 20f -> 1; totalMs < 33f -> 2
+                    totalMs < 50f -> 3; totalMs < 80f -> 4; totalMs < 120f -> 5
+                    else -> 6
+                }]++
+                st.somaTotalMs += totalMs
+                if (totalMs > st.piorTotalMs) st.piorTotalMs = totalMs
+            }
+            if (intervaloMs > 0f) {
+                somaIntervaloMs += intervaloMs; intervalos++
+                st.somaIntervaloMs += intervaloMs; st.intervalos++
+            }
 
             val ctx = when (estado.atacando) { true -> "ATAQUE"; false -> "DEFESA"; null -> "SEM_LEITURA" }
-            val assinatura = "$modo|$ctx|${PortaoPartida.aberto}|${estado.euX >= 0f}|" +
-                "${estado.oponentePerto}|${estado.euComBola}|${decisao.acao}"
+            // Assinatura sem alocar String a cada quadro (laco rapido).
+            var assinatura = modo.ordinal * 31 + decisao.acao.ordinal
+            assinatura = assinatura * 31 + (estado.atacando?.let { if (it) 1 else 0 } ?: 2)
+            if (PortaoPartida.aberto) assinatura += 1000
+            if (estado.euX >= 0f) assinatura += 2000
+            if (estado.oponentePerto) assinatura += 4000
+            if (estado.euComBola) assinatura += 8000
             if (agora - ultimoLogQuadroMs >= 500 || assinatura != ultimaAssinatura) {
                 ultimoLogQuadroMs = agora; ultimaAssinatura = assinatura
                 fun pos(x: Float, y: Float) =
@@ -158,8 +196,9 @@ object RelatorioSessao {
                     (if (estado.euComBola) " EU-COM-BOLA" else if (estado.companheiroComBola) " companheiro-com-bola" else "") +
                     " bolaSubindo=${estado.bolaSubindo} moral=${estado.moralPassada ?: -1} " +
                     "decisao=${decisao.acao} motivo=\"${decisao.motivo}\" " +
-                    "joystick=(%.2f,%.2f) alvo=${Comportamento.nomeFase()} gesto=${ToqueService.estadoGesto()}"
-                        .format(movDx, movDy))
+                    "joystick=(%.2f,%.2f) alvo=${Comportamento.nomeFase()} gesto=${ToqueService.estadoGesto()} " +
+                    "ms capt=%.1f det=%.1f total=%.1f intervalo=%.1f"
+                        .format(movDx, movDy, capturaMs, deteccaoMs, totalMs, intervaloMs))
             }
         }
     }
@@ -244,6 +283,31 @@ object RelatorioSessao {
             sb.appendLine("- Contexto: ataque $quadrosAtaque, defesa $quadrosDefesa, sem leitura $quadrosSemLeitura")
             sb.appendLine("- Periodos sem quadro: $periodosSemQuadro, tempo total sem percepcao: ${semQuadroTotal / 1000}s")
             sb.appendLine()
+            sb.appendLine("## Velocidade do laco de leitura (captura+deteccao+decisao)")
+            if (quadros > 0 && somaTotalMs > 0) {
+                val fpsReal = if (intervalos > 0) 1000.0 / (somaIntervaloMs / intervalos) else 0.0
+                // p95 aproximado pelo histograma do tempo total.
+                val limites = listOf("10", "20", "33", "50", "80", "120", "120+")
+                var acumulado = 0L; var p95 = "120+"
+                for (i in histTotal.indices) {
+                    acumulado += histTotal[i]
+                    if (acumulado >= quadros * 0.95) { p95 = limites[i]; break }
+                }
+                sb.appendLine("- FPS real medio do laco: %.1f (intervalo medio %.1fms entre quadros)"
+                    .format(fpsReal, if (intervalos > 0) somaIntervaloMs / intervalos else 0.0))
+                sb.appendLine("- Tempo medio por quadro: captura %.1fms + deteccao %.1fms = total %.1fms"
+                    .format(somaCapturaMs / quadros, somaDeteccaoMs / quadros, somaTotalMs / quadros))
+                sb.appendLine("- Pior quadro: total %.1fms, deteccao %.1fms; p95 do total <= %sms"
+                    .format(piorTotalMs, piorDeteccaoMs, p95))
+                sb.appendLine("- Histograma do total: <10ms=${histTotal[0]}, 10-20=${histTotal[1]}, " +
+                    "20-33=${histTotal[2]}, 33-50=${histTotal[3]}, 50-80=${histTotal[4]}, " +
+                    "80-120=${histTotal[5]}, 120+=${histTotal[6]}")
+                sb.appendLine("- Alvo: deteccao em dezenas de ms; se a media passar de ~50ms, " +
+                    "o drible ja mudou antes da decisao.")
+            } else {
+                sb.appendLine("- Sem quadros medidos nesta sessao.")
+            }
+            sb.appendLine()
             sb.appendLine("## Resumo - o que ele decidiu e fez")
             sb.appendLine("- Decisoes por tipo: " +
                 (if (decisoesPorTipo.isEmpty()) "nenhuma"
@@ -265,6 +329,11 @@ object RelatorioSessao {
                 sb.appendLine("- Quadros neste modo: ${st.quadros} (ataque ${st.ataque}, defesa ${st.defesa}, sem leitura ${st.semLeitura})")
                 sb.appendLine("- Meu anel visto: ${st.comAnel} (${pctM(st.comAnel)}), oponente: ${st.comOponente} (${pctM(st.comOponente)}), icone de bola: ${st.comIconeBola} (${pctM(st.comIconeBola)})")
                 sb.appendLine("- Portao aberto: ${st.portaoAberto} (${pctM(st.portaoAberto)})")
+                if (st.quadros > 0 && st.somaTotalMs > 0) {
+                    val fpsM = if (st.intervalos > 0) 1000.0 / (st.somaIntervaloMs / st.intervalos) else 0.0
+                    sb.appendLine("- Velocidade neste modo: fps real %.1f, total medio %.1fms/quadro, pior %.1fms"
+                        .format(fpsM, st.somaTotalMs / st.quadros, st.piorTotalMs))
+                }
                 sb.appendLine("- Decisoes: " + (if (st.decisoes.isEmpty()) "nenhuma" else
                     st.decisoes.entries.sortedByDescending { it.value }
                         .joinToString(", ") { "${it.key}=${it.value}" }))

@@ -29,6 +29,23 @@ class RastreadorAlvo {
         if (!ativo) -1f to -1f else (x + vx) to (y + vy)
 
     /**
+     * Posicao prevista daqui a [quadros] quadros (fracao vale), pra
+     * compensar a latencia do laco captura->deteccao->gesto: o movimento
+     * mira onde o alvo VAI estar, nao onde ele estava no quadro lido.
+     * Deslocamento limitado a 0,07 da tela: drible muda de direcao num
+     * instante e extrapolar longe vira correr atras de fantasma.
+     * SO pro movimento: toco/roubada seguem exigindo alvo visto neste
+     * quadro, perto e confirmado.
+     */
+    fun previsaoApos(quadros: Float): Pair<Float, Float> {
+        if (!ativo) return -1f to -1f
+        var dx = vx * quadros; var dy = vy * quadros
+        val d = hypot(dx, dy)
+        if (d > 0.07f) { dx *= 0.07f / d; dy *= 0.07f / d }
+        return (x + dx) to (y + dy)
+    }
+
+    /**
      * Atualiza com o candidato deste quadro (null = nao viu).
      * Retorna (x, y, vistoNesteQuadro); x=-1 = sem alvo.
      */

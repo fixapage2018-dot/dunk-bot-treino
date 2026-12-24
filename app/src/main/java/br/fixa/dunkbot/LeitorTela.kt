@@ -1,51 +1,70 @@
 package br.fixa.dunkbot
 
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.graphics.Matrix
 import android.util.Base64
 
 /**
- * Leitura de HUD v4: templates de rotulo nas regioes fixas, iguais aos do
- * teste offline nos videos do Fixa (habilidade/personagem 98%, contexto
- * ataque x defesa ~93%):
- *  - habilidade principal: caixa (1002,186)-(1118,236) em 1200x540
- *  - contexto: rotulos inferiores direitos (1020,510)-(1185,540)
- *    "Passe + Arremessar" (ataque) x "Roubada + Negacao Absoluta" (defesa),
- *    mais a caixa da Roubada (875,510)-(985,540) como reforco da defesa.
- * Mascara de pixels brancos (>185 nos 3 canais), similaridade Dice com
- * deslocamento de ate +-3px (coordenadas do template, metade da tela cheia).
- * Quando a roda de habilidades abre, os rotulos saem do lugar e a leitura
- * fica indefinida: mantemos a ultima leitura valida por ate 2 quadros.
+ * Leitura de HUD + entidades, OTIMIZADA pra jogo rapido (v27, pedido do
+ * Fixa: "drible move tudo num instante", deteccao em dezenas de ms).
+ *
+ * O que mudou sem mudar as regras de deteccao (mesmos limiares/filtros):
+ *  - 1 passada so nos pixels: getPixels() pra um IntArray reutilizado e
+ *    classificacao das 5 cores (anel ciano, anel azul, circulo vermelho,
+ *    bola laranja, icone-bola) na mesma varredura passo 2. Antes eram
+ *    5 varreduras completas com getPixel() por pixel amostrado
+ *    (~810 mil chamadas/quadro em 1200x540).
+ *  - Componentes conexos so sobre as celulas da cor (lista coletada na
+ *    classificacao), com buffers reutilizados (grade/selo/pilha): zero
+ *    alocacao de grade por quadro.
+ *  - ROI: com rastro ativo, fora da regiao ao redor da posicao prevista
+ *    do meu anel/alvo a amostragem cai pra passo 4 (peso 4 na contagem,
+ *    pra os filtros de tamanho continuarem valendo). Quadro-chave de
+ *    varredura completa a cada 6 quadros, sem rastro, ou logo apos
+ *    perder meu anel: reacquisicao nunca depende do passo 4.
+ *  - Templates HUD: Dice esparso (so os pixels brancos do template,
+ *    nao a caixa inteira x 49 deslocamentos); rotulo de habilidade a
+ *    cada 2 quadros (muda devagar; contexto ataque/defesa continua
+ *    TODO quadro, e o template da Roubada so roda quando pode mudar
+ *    a decisao de contexto).
+ *  - Previsao com latencia: EstadoJogo carrega euPrev/oponentePrev =
+ *    posicao + velocidade * (latencia estimada / dt do quadro), pro
+ *    movimento mirar onde o alvo VAI estar. Toco/roubada NAO usam a
+ *    previsao: continuam exigindo alvo visto neste quadro, perto e
+ *    confirmado (ConfirmacaoOponente).
+ *
+ * Templates (teste offline nos videos do Fixa): habilidade caixa
+ * (1002,186)-(1118,236) em 1200x540; contexto (1020,510)-(1185,540)
+ * "Passe + Arremessar" x "Roubada + Negacao Absoluta", mais a caixa da
+ * Roubada (875,510)-(985,540). Mascara branca (>185), Dice +-3px.
+ * Roda de habilidades aberta = leitura indefinida: segura a ultima
+ * valida por ate 2 quadros.
  */
 object LeitorTela {
-    // Caixas em coordenadas do quadro de referencia 1200x540.
     private data class Caixa(val x0: Int, val y0: Int, val x1: Int, val y1: Int)
     private val CAIXA_HABILIDADE = Caixa(1002, 186, 1118, 236)
     private val CAIXA_CONTEXTO = Caixa(1020, 510, 1185, 540)
     private val CAIXA_ROUBADA = Caixa(875, 510, 985, 540)
 
     private class Template(val nome: String, val largura: Int, val altura: Int, b64: String) {
-        val bits: BooleanArray
-        val total: Int
+        // Pontos brancos esparsos (y*largura+x): Dice so neles.
+        val pontos: IntArray
+        val total: Int get() = pontos.size
         init {
-            // v7: template defeituoso vira template vazio, nunca
-            // ExceptionInInitializerError derrubando o processo.
-            var decodificado = BooleanArray(0)
-            var n = 0
+            var lista = IntArray(0)
             try {
                 val bytes = Base64.decode(b64, Base64.DEFAULT)
-                decodificado = BooleanArray(largura * altura)
-                for (i in decodificado.indices) {
+                val tmp = IntArray(largura * altura); var n = 0
+                for (i in tmp.indices) {
                     val b = bytes.getOrNull(i / 8)?.toInt() ?: 0
-                    decodificado[i] = (b shr (7 - i % 8)) and 1 == 1
-                    if (decodificado[i]) n++
+                    if ((b shr (7 - i % 8)) and 1 == 1) tmp[n++] = i
                 }
+                lista = tmp.copyOf(n)
             } catch (_: Throwable) {
-                decodificado = BooleanArray(largura * altura); n = 0
+                // Template defeituoso vira template vazio, nunca crash.
+                lista = IntArray(0)
             }
-            bits = decodificado
-            total = n
+            pontos = lista
         }
     }
 
@@ -62,55 +81,79 @@ object LeitorTela {
     private val templateRoubada = Template(
         "roubada", TemplatesHud.ROUBADA_LARGURA, TemplatesHud.ROUBADA_ALTURA, TemplatesHud.ROUBADA)
 
-    // Ultima leitura valida, segurada por ate 2 quadros indefinidos
-    // (roda de habilidades aberta, transicao, rebote).
     private var ultimoAtacando: Boolean? = null
     private var quadrosSemContexto = 99
     private var ultimaHabilidade: String? = null
     private var quadrosSemHabilidade = 99
+
+    // Cache do rotulo de habilidade (2 quadros): nome + score crus.
+    private var cacheHabNome: String? = null
+    private var cacheHabScore = 0f
+    private var quadrosDesdeHab = 99
+
+    // ROI / quadro-chave.
+    private var contadorQuadros = 0L
+    private var forcarQuadroChave = true
+
+    // Latencia/dt pra previsao (EMA simples, sem alocacao).
+    private var ultimoInicioNs = 0L
+    private var dtQuadroMs = 50f
+    private var deteccaoMs = 20f
+
+    // Buffers reutilizados entre quadros (crescem 1x, nunca encolhem).
+    private var pixels = IntArray(0)
+    private var grade = ByteArray(0)          // bits das 5 cores por celula
+    private var selo = IntArray(0)            // visitado por geracao
+    private var seloAtual = 0
+    private var pilha = IntArray(0)
+    private val celulas = Array(5) { IntArray(1024) }
+    private val qtdCelulas = IntArray(5)
+    private val mascaraBuf = BooleanArray(200 * 60)
 
     fun reiniciar() {
         ultimoAtacando = null; quadrosSemContexto = 99
         ultimaHabilidade = null; quadrosSemHabilidade = 99
         bolaYAnterior = null
         rastreadorEu.reiniciar(); rastreadorAlvo.reiniciar()
+        cacheHabNome = null; cacheHabScore = 0f; quadrosDesdeHab = 99
+        contadorQuadros = 0; forcarQuadroChave = true
+        ultimoInicioNs = 0L; dtQuadroMs = 50f; deteccaoMs = 20f
     }
 
-    /** Mascara branca da caixa, amostrada na resolucao do template (1200x540). */
-    private fun mascara(b: Bitmap, caixa: Caixa): BooleanArray {
+    /** Mascara branca da caixa no buffer reutilizado; retorna o total. */
+    private fun mascara(caixa: Caixa, w: Int, h: Int): Int {
         val largura = caixa.x1 - caixa.x0
         val altura = caixa.y1 - caixa.y0
-        val mascara = BooleanArray(largura * altura)
+        var total = 0
         for (y in 0 until altura) {
-            val py = ((caixa.y0 + y) * b.height / 540).coerceIn(0, b.height - 1)
+            val py = ((caixa.y0 + y) * h / 540).coerceIn(0, h - 1)
+            val base = py * w
+            val linha = y * largura
             for (x in 0 until largura) {
-                val px = ((caixa.x0 + x) * b.width / 1200).coerceIn(0, b.width - 1)
-                val c = b.getPixel(px, py)
-                mascara[y * largura + x] =
-                    Color.red(c) > 185 && Color.green(c) > 185 && Color.blue(c) > 185
+                val px = ((caixa.x0 + x) * w / 1200).coerceIn(0, w - 1)
+                val c = pixels[base + px]
+                val branco = ((c shr 16) and 0xFF) > 185 &&
+                    ((c shr 8) and 0xFF) > 185 && (c and 0xFF) > 185
+                mascaraBuf[linha + x] = branco
+                if (branco) total++
             }
         }
-        return mascara
+        return total
     }
 
-    /** Dice maximo sobre deslocamentos de +-3px, igual ao teste offline. */
-    private fun dice(mascara: BooleanArray, t: Template): Float {
-        var totalMascara = 0
-        for (v in mascara) if (v) totalMascara++
+    /** Dice maximo +-3px, so sobre os pontos brancos do template. */
+    private fun dice(totalMascara: Int, t: Template): Float {
         if (totalMascara == 0 || t.total == 0) return 0f
         var melhor = 0f
+        val larg = t.largura; val alt = t.altura
         for (dy in -3..3) for (dx in -3..3) {
             var inter = 0
-            for (y in 0 until t.altura) {
-                val my = y + dy
-                if (my < 0 || my >= t.altura) continue
-                val linhaM = my * t.largura
-                val linhaT = y * t.largura
-                for (x in 0 until t.largura) {
-                    val mx = x + dx
-                    if (mx < 0 || mx >= t.largura) continue
-                    if (mascara[linhaM + mx] && t.bits[linhaT + x]) inter++
-                }
+            for (p in t.pontos) {
+                val x = p % larg + dx
+                if (x < 0 || x >= larg) continue
+                val y = p / larg + dy
+                if (y < 0 || y >= alt) continue
+                if (mascaraBuf[y * larg + x]) inter++
             }
             val d = 2f * inter / (totalMascara + t.total)
             if (d > melhor) melhor = d
@@ -118,27 +161,23 @@ object LeitorTela {
         return melhor
     }
 
-    private fun mediaRegiao(b: Bitmap, x1000: Int, y1000: Int, raio: Int = 6): Triple<Int, Int, Int> {
+    private fun mediaRegiao(w: Int, h: Int, x1000: Int, y1000: Int, raio: Int = 6): Triple<Int, Int, Int> {
         var r = 0L; var g = 0L; var bl = 0L; var n = 0
         for (dx in -raio..raio step 3) for (dy in -raio..raio step 3) {
-            val x = ((x1000 + dx) * b.width / 1000).coerceIn(0, b.width - 1)
-            val y = ((y1000 + dy) * b.height / 1000).coerceIn(0, b.height - 1)
-            val c = b.getPixel(x, y)
-            r += Color.red(c); g += Color.green(c); bl += Color.blue(c); n++
+            val x = ((x1000 + dx) * w / 1000).coerceIn(0, w - 1)
+            val y = ((y1000 + dy) * h / 1000).coerceIn(0, h - 1)
+            val c = pixels[y * w + x]
+            r += (c shr 16) and 0xFF; g += (c shr 8) and 0xFF; bl += c and 0xFF; n++
         }
         return Triple((r / n).toInt(), (g / n).toInt(), (bl / n).toInt())
     }
 
-    /** Leitura crua de um quadro ja em paisagem (sem segurar ultima valida). */
     private data class LeituraCrua(
         val habilidade: String?, val scoreHab: Float,
         val atacando: Boolean?, val scoreCtx: Float,
         val habilidadePronta: Boolean,
         val bolaSubindo: Boolean = false,
         val anelPerto: Boolean = false,
-        // Centroides normalizados 0..1 (-1 = nao viu): anel azul, anel
-        // vermelho e bola laranja. Quem e "eu" depende do contexto:
-        // atacando meu anel e azul; defendendo, vermelho (cor vira).
         val azulX: Float = -1f, val azulY: Float = -1f,
         val vermelhoX: Float = -1f, val vermelhoY: Float = -1f,
         val bolaX: Float = -1f, val bolaY: Float = -1f,
@@ -147,22 +186,10 @@ object LeitorTela {
         val oponenteNesteQuadro: Boolean = false
     ) { val melhorScore get() = maxOf(scoreHab, scoreCtx) }
 
-    // Centroide anterior da bola laranja (quadro paisagem normalizado).
     private var bolaYAnterior: Float? = null
-    // Tracking com continuidade + previsao (Rastreamento.kt): meu anel
-    // e circulo de marcacao nao somem por 1 quadro falho, e candidato
-    // longe da previsao nao teleporta o alvo.
     private val rastreadorEu = RastreadorAlvo()
     private val rastreadorAlvo = RastreadorAlvo()
 
-    /**
-     * Sinais de janela por cor, amostrados (barato pro Helio G99):
-     * - bolaSubindo: centroide dos pixels laranja da bola subiu rapido
-     *   entre quadros = arremesso/enterrada animando (janela do toco).
-     * - anelPerto: muitos pixels de anel azul/vermelho na faixa central
-     *   = jogadores proximos (janela de roubada/giro).
-     * Aproximacao honesta: calibra no treino, nao e deteccao perfeita.
-     */
     private data class Sinais(
         val bolaSubindo: Boolean, val anelPerto: Boolean,
         val azulX: Float, val azulY: Float,
@@ -172,65 +199,169 @@ object LeitorTela {
         val euNesteQuadro: Boolean, val oponenteNesteQuadro: Boolean
     )
 
-    // Componentes por cor+formato (prova offline no video do Fixa):
-    // anel ciano achatado = jogador controlado (~12/23 quadros de partida);
-    // centroide de TODOS os pixels azuis era lixo (HUD/cenario).
-    private fun componentes(b: Bitmap, teste: (Int, Int, Int) -> Boolean): List<FloatArray> {
-        val passo = 2
-        val gw = b.width / passo; val gh = b.height / passo
-        val grade = BooleanArray(gw * gh)
-        for (gy in 0 until gh) for (gx in 0 until gw) {
-            val c = b.getPixel(gx * passo, gy * passo)
-            grade[gy * gw + gx] = teste(Color.red(c), Color.green(c), Color.blue(c))
+    // Classes de cor (bits na grade).
+    private const val COR_CIANO = 0   // anel ciano vivo
+    private const val COR_AZUL = 1    // anel azul (0,133,216)
+    private const val COR_VERMELHO = 2 // circulo de marcacao
+    private const val COR_BOLA = 3    // bola laranja
+    private const val COR_ICONE = 4   // icone-bola azul saturado
+
+    /**
+     * 1 passada passo 2 classificando as 5 cores. ROI (em celulas da
+     * grade, [x0,y0,x1,y1] inclusivo; null = quadro inteiro): fora da
+     * ROI das cores de anel/marcacao so amostra passo 4 (gx,gy pares).
+     * Bola/icone sao pequenos e sempre passo 2 no quadro inteiro.
+     */
+    private fun classificar(w: Int, h: Int, roiEu: IntArray?, roiOp: IntArray?) {
+        val gw = w / 2; val gh = h / 2
+        if (grade.size < gw * gh) {
+            grade = ByteArray(gw * gh); selo = IntArray(gw * gh); pilha = IntArray(gw * gh)
         }
-        val visto = BooleanArray(gw * gh); val saida = mutableListOf<FloatArray>()
-        for (i in grade.indices) {
-            if (!grade[i] || visto[i]) continue
+        java.util.Arrays.fill(grade, 0, gw * gh, 0)
+        qtdCelulas.fill(0)
+        for (gy in 0 until gh) {
+            val basePix = gy * 2 * w
+            val baseGrade = gy * gw
+            val gyPar = gy % 2 == 0
+            for (gx in 0 until gw) {
+                val c = pixels[basePix + gx * 2]
+                val r = (c shr 16) and 0xFF
+                var bits = 0
+                if (r > 165) {
+                    val g = (c shr 8) and 0xFF; val bl = c and 0xFF
+                    if (g < 75 && bl < 135 && r > g + 110 && r > bl + 80)
+                        bits = bits or (1 shl COR_VERMELHO)
+                    else if (r > 210 && g in 100..185 && bl < 80)
+                        bits = bits or (1 shl COR_BOLA)
+                } else if (r < 110) {
+                    val g = (c shr 8) and 0xFF; val bl = c and 0xFF
+                    if (bl > 100) {
+                        if (g > 170 && bl > 190) bits = bits or (1 shl COR_CIANO)
+                        if (bl > 170 && g in 90..195 && r < 70 && bl > g + 25)
+                            bits = bits or (1 shl COR_AZUL)
+                        if (bl > r + 50 && g in 40..170 && r < 95)
+                            bits = bits or (1 shl COR_ICONE)
+                    }
+                }
+                if (bits == 0) continue
+                // Fora da ROI: passo 4 pras cores de anel/marcacao.
+                if ((roiEu != null || roiOp != null) && !(gyPar && gx % 2 == 0)) {
+                    if (roiEu != null && (gx < roiEu[0] || gx > roiEu[2] ||
+                            gy < roiEu[1] || gy > roiEu[3]))
+                        bits = bits and ((1 shl COR_CIANO) or (1 shl COR_AZUL)).inv()
+                    if (roiOp != null && (gx < roiOp[0] || gx > roiOp[2] ||
+                            gy < roiOp[1] || gy > roiOp[3]))
+                        bits = bits and (1 shl COR_VERMELHO).inv()
+                    if (bits == 0) continue
+                }
+                val idx = baseGrade + gx
+                grade[idx] = bits.toByte()
+                var b = bits; var classe = 0
+                while (b != 0) {
+                    if (b and 1 != 0) {
+                        if (qtdCelulas[classe] == celulas[classe].size)
+                            celulas[classe] = celulas[classe].copyOf(celulas[classe].size * 2)
+                        celulas[classe][qtdCelulas[classe]++] = idx
+                    }
+                    b = b shr 1; classe++
+                }
+            }
+        }
+    }
+
+    /**
+     * Componentes conexos (8 vizinhos) de uma cor, so sobre as celulas
+     * coletadas. Celula fora da ROI (amostrada passo 4) pesa 4 na
+     * contagem/centroide: os filtros de tamanho calibrados no passo 2
+     * continuam valendo. Retorna [cx, cy, larg, alt, nEquiv] normalizado.
+     */
+    private fun componentes(classe: Int, gw: Int, gh: Int, roi: IntArray?): List<FloatArray> {
+        val bit = 1 shl classe
+        seloAtual++
+        if (seloAtual == Int.MAX_VALUE) { selo.fill(0); seloAtual = 1 }
+        val saida = mutableListOf<FloatArray>()
+        val lista = celulas[classe]; val qtd = qtdCelulas[classe]
+        for (li in 0 until qtd) {
+            val inicio = lista[li]
+            if (selo[inicio] == seloAtual) continue
             var n = 0; var sx = 0; var sy = 0
             var minX = gw; var maxX = 0; var minY = gh; var maxY = 0
-            val pilha = ArrayDeque<Int>(); pilha.add(i); visto[i] = true
-            while (pilha.isNotEmpty()) {
-                val j = pilha.removeLast(); val x = j % gw; val y = j / gw
-                n++; sx += x; sy += y
+            var temFora = false
+            var topo = 0
+            pilha[topo++] = inicio; selo[inicio] = seloAtual
+            while (topo > 0) {
+                val j = pilha[--topo]; val x = j % gw; val y = j / gw
+                val fora = roi != null && (x < roi[0] || x > roi[2] || y < roi[1] || y > roi[3])
+                val peso = if (fora) 4 else 1
+                if (fora) temFora = true
+                n += peso; sx += x * peso; sy += y * peso
                 if (x < minX) minX = x; if (x > maxX) maxX = x
                 if (y < minY) minY = y; if (y > maxY) maxY = y
-                for (dy in -1..1) for (dx in -1..1) {
-                    val nx = x + dx; val ny = y + dy
-                    if (nx in 0 until gw && ny in 0 until gh) {
-                        val k = ny * gw + nx
-                        if (grade[k] && !visto[k]) { visto[k] = true; pilha.add(k) }
+                for (dy in -1..1) {
+                    val ny = y + dy
+                    if (ny < 0 || ny >= gh) continue
+                    val baseN = ny * gw
+                    for (dx in -1..1) {
+                        val nx = x + dx
+                        if (nx < 0 || nx >= gw) continue
+                        val k = baseN + nx
+                        if (grade[k].toInt() and bit != 0 && selo[k] != seloAtual) {
+                            selo[k] = seloAtual; pilha[topo++] = k
+                        }
                     }
                 }
             }
-            // centro normalizado, largura/altura normalizadas, pixels amostrados
+            val extra = if (temFora) 1 else 0
             saida.add(floatArrayOf(sx.toFloat() / n / gw, sy.toFloat() / n / gh,
-                (maxX - minX + 1).toFloat() / gw, (maxY - minY + 1).toFloat() / gh, n.toFloat()))
+                (maxX - minX + 1 + extra).toFloat() / gw,
+                (maxY - minY + 1 + extra).toFloat() / gh, n.toFloat()))
         }
         return saida
     }
 
-    private fun sinaisJanela(b: Bitmap): Sinais {
-        // Anel do controlado (calibrado nos prints 13:02 do Fixa): a cor
-        // real e AZUL (0,133,216), nao ciano vivo - o limiar antigo
-        // g>170 rejeitava o anel visivel. Em outra quadra ele funde com a
-        // linha ciano e vira 2 fragmentos finos (h=0,004) nos pes, que o
-        // filtro de altura antigo tambem rejeitava. Duas mascaras
-        // separadas + fusao de fragmentos alinhados em y.
-        fun fragmentos(teste: (Int, Int, Int) -> Boolean) = componentes(b, teste)
+    /** ROI em celulas ao redor de (cx,cy) normalizado, ou null sem centro. */
+    private fun roiAoRedor(cx: Float, cy: Float, raioX: Float, raioY: Float,
+                          gw: Int, gh: Int): IntArray? {
+        if (cx < 0f) return null
+        return intArrayOf(
+            ((cx - raioX) * gw).toInt().coerceIn(0, gw - 1),
+            ((cy - raioY) * gh).toInt().coerceIn(0, gh - 1),
+            ((cx + raioX) * gw).toInt().coerceIn(0, gw - 1),
+            ((cy + raioY) * gh).toInt().coerceIn(0, gh - 1))
+    }
+
+    private fun sinaisJanela(w: Int, h: Int): Sinais {
+        val gw = w / 2; val gh = h / 2
+        // Quadro-chave (varredura completa passo 2): a cada 6, sem
+        // rastro do meu anel, ou apos perder meu anel no quadro anterior.
+        val quadroChave = forcarQuadroChave || contadorQuadros % 6L == 0L ||
+            !rastreadorEu.ativo
+        val (euPx, euPy) = rastreadorEu.previsao()
+        val (alvoPx0, alvoPy0) = rastreadorAlvo.previsao()
+        val roiEu = if (quadroChave) null
+            else roiAoRedor(euPx, euPy, 0.20f, 0.24f, gw, gh)
+        // Alvo sem rastro = busca completa do circulo (ele pode estar
+        // longe de mim; ROI em volta de mim enviesava/perdia o anel
+        // distante no benchmark offline). Com rastro, ROI na previsao.
+        val roiOp = if (quadroChave || alvoPx0 < 0f) null
+            else roiAoRedor(alvoPx0, alvoPy0, 0.22f, 0.26f, gw, gh)
+        classificar(w, h, roiEu, roiOp)
+        contadorQuadros++
+
+        // Anel do controlado: AZUL (0,133,216) e ciano vivo, duas
+        // mascaras + fusao de fragmentos alinhados em y (pes do anel).
+        fun fragmentos(classe: Int) = componentes(classe, gw, gh, roiEu)
             .filter { it[0] in 0.06f..0.94f && it[1] in 0.20f..0.95f &&
                 it[2] in 0.006f..0.09f && it[3] in 0.003f..0.075f &&
                 it[2] / maxOf(it[3], 0.001f) >= 1.4f && it[4] >= 3f &&
                 !(it[0] > 0.86f && it[1] < 0.55f) && // botoes HUD direita
                 !(it[0] < 0.43f && it[1] < 0.82f) }   // overlay na captura
-        val frags = fragmentos { r, g, bl -> g > 170 && bl > 190 && r < 110 } +
-            fragmentos { r, g, bl -> bl > 170 && g in 90..195 && r < 70 && bl > g + 25 }
-        // Candidatos: fragmento forte sozinho ou par alinhado (2 pes do anel)
+        val frags = fragmentos(COR_CIANO) + fragmentos(COR_AZUL)
         data class Cand(val x: Float, val y: Float, val score: Float)
         val cands = mutableListOf<Cand>()
         for (c in frags) if (c[4] >= 8f) cands.add(Cand(c[0], c[1], c[4]))
         for (i in frags.indices) for (j in i + 1 until frags.size) {
             val a = frags[i]; val c = frags[j]
-            // >2 fragmentos alinhados = linha da quadra, nao anel
             if (kotlin.math.abs(a[1] - c[1]) <= 0.02f &&
                 kotlin.math.abs(a[0] - c[0]) in 0.03f..0.14f &&
                 frags.count { kotlin.math.abs(it[1] - a[1]) <= 0.02f } <= 2) {
@@ -239,32 +370,23 @@ object LeitorTela {
                     (a[1] * a[4] + c[1] * c[4]) / n, n * 1.5f))
             }
         }
-        // Score: tamanho + posicao baixa (pes) + continuidade (perto do
-        // anel do quadro anterior vence linha de quadra/HUD distante).
         val melhor = cands.maxByOrNull { c ->
             var sc = c.score * (0.6f + c.y)
-            val (px, py) = rastreadorEu.previsao()
-            if (px >= 0f) {
-                val d = kotlin.math.hypot(c.x - px, c.y - py)
+            if (euPx >= 0f) {
+                val d = kotlin.math.hypot(c.x - euPx, c.y - euPy)
                 if (d < 0.18f) sc *= 2.5f
             }
             sc
         }
         val (euTx, euTy, euVisto) = rastreadorEu.atualizar(melhor?.x, melhor?.y)
         val eu: FloatArray? = if (euTx >= 0f) floatArrayOf(euTx, euTy) else null
-        // Oponente-alvo: CIRCULO DE MARCACAO (info do Fixa: na defesa fica
-        // um circulo embaixo do oponente que ele marca; guias: cone verde/
-        // elipse do matchup). Prova offline analise/marcacao: elipse
-        // vermelha/rosa oca nucleo ~(190-214,0-10,49-80), 68/90 quadros
-        // de defesa (76%) com anel certo, 5% FP. Pode haver 2 aneis:
-        // alvo = mais perto do meu anel + continuidade do alvo anterior.
-        val gw = b.width / 2; val gh = b.height / 2
+        // Perdeu meu anel: proximo quadro e varredura completa.
+        forcarQuadroChave = !euVisto
+        // Oponente-alvo: CIRCULO DE MARCACAO vermelho/rosa oco (prova
+        // offline analise/marcacao: 76% quadros de defesa, 5% FP).
         val vermelhosCrus = if (eu == null) emptyList() else
-            componentes(b) { r, g, bl -> r > 165 && g < 75 && bl < 135 && r > g + 110 && r > bl + 80 }
+            componentes(COR_VERMELHO, gw, gh, roiOp)
                 .filter { c ->
-                    // Preenchimento: anel e oco/fino; bloco cheio (botao/
-                    // banner/faixa rosa) rejeita - filtro da prova que o
-                    // Kotlin nao tinha portado.
                     val fill = c[4] / maxOf(1f, (c[2] * gw) * (c[3] * gh))
                     c[0] in 0.06f..0.84f && c[1] in 0.324f..0.935f &&
                     c[2] in 0.015f..0.117f && c[3] in 0.009f..0.089f &&
@@ -272,8 +394,6 @@ object LeitorTela {
                     fill <= 0.62f && !(c[4] * 4f > 500f && fill > 0.33f) &&
                     !(c[0] < 0.225f && c[1] > 0.59f) && // joystick
                     !(c[0] > 0.79f && c[1] > 0.53f) }   // botoes direita
-        // Fusao de fragmentos do mesmo anel (pes cortam em arcos):
-        // |dy|<=0,067 e |dx|<=0,079, centroide ponderado por area.
         val vermelhos = mutableListOf<FloatArray>()
         for (c in vermelhosCrus.sortedByDescending { it[4] }) {
             val junto = vermelhos.firstOrNull {
@@ -286,9 +406,6 @@ object LeitorTela {
                 junto[4] = tot
             }
         }
-        // Alvo: com rastro ativo, so candidato perto da previsao conta
-        // (outro anel vermelho longe nao rouba o alvo); sem rastro, o
-        // mais perto do meu anel.
         val (alvoPx, alvoPy) = rastreadorAlvo.previsao()
         val opCand = if (eu == null) null else if (alvoPx >= 0f)
             vermelhos.filter {
@@ -300,7 +417,7 @@ object LeitorTela {
             kotlin.math.hypot(it[0] - eu[0], it[1] - eu[1]) }
         val (opTx, opTy, opVisto) = rastreadorAlvo.atualizar(opCand?.get(0), opCand?.get(1))
         val op: FloatArray? = if (opTx >= 0f) floatArrayOf(opTx, opTy) else null
-        val bolas = componentes(b) { r, g, bl -> r > 210 && g in 100..185 && bl < 80 }
+        val bolas = componentes(COR_BOLA, gw, gh, null)
             .filter { it[0] in 0.06f..0.94f && it[1] in 0.10f..0.95f && it[4] in 2f..40f }
         val bola = bolas.maxByOrNull { it[4] }
         val bolaY = bola?.get(1) ?: -1f
@@ -309,21 +426,20 @@ object LeitorTela {
             anterior != null && anterior - bolaY > 0.045f
         } else { bolaYAnterior = null; false }
         // Icone de bola: disco azul saturado c/ aro branco acima da cabeca
-        // de quem tem a bola (prova offline analise/icone-bola: ataque
-        // 14/14 quadros seguidos, FP raro; NAO marca oponente e o piscar
-        // de vulneravel nao foi provado a 2fps - nao afrouxa a roubada).
-        val icones = componentes(b) { r, g, bl -> bl > 100 && bl > r + 50 && g in 40..170 && r < 95 }
+        // de quem tem a bola (prova offline analise/icone-bola).
+        val icones = componentes(COR_ICONE, gw, gh, null)
             .filter { it[0] in 0.10f..0.84f && it[1] in 0.16f..0.68f &&
                 it[2] in 0.010f..0.030f && it[3] in 0.020f..0.065f && it[4] in 12f..110f }
             .filter { c ->
-                val cx = (c[0] * b.width).toInt(); val cy = (c[1] * b.height).toInt()
-                val rad = c[2] * b.width / 2f + 2f; var hits = 0; var tot = 0
+                val cx = (c[0] * w).toInt(); val cy = (c[1] * h).toInt()
+                val rad = c[2] * w / 2f + 2f; var hits = 0; var tot = 0
                 for (a in 0 until 24) {
                     val x = (cx + rad * kotlin.math.cos(a * Math.PI / 12)).toInt()
                     val y = (cy + rad * kotlin.math.sin(a * Math.PI / 12)).toInt()
-                    if (x in 0 until b.width && y in 0 until b.height) {
-                        tot++; val cor = b.getPixel(x, y)
-                        if (Color.red(cor) > 165 && Color.green(cor) > 165 && Color.blue(cor) > 165) hits++
+                    if (x in 0 until w && y in 0 until h) {
+                        tot++; val cor = pixels[y * w + x]
+                        if (((cor shr 16) and 0xFF) > 165 &&
+                            ((cor shr 8) and 0xFF) > 165 && (cor and 0xFF) > 165) hits++
                     }
                 }
                 tot > 0 && hits.toFloat() / tot >= 0.45f
@@ -340,26 +456,41 @@ object LeitorTela {
             euVisto, opVisto)
     }
 
-    private fun lerCru(b: Bitmap): LeituraCrua {
-        val mascaraHab = mascara(b, CAIXA_HABILIDADE)
-        var melhorHab: String? = null
-        var melhorScoreHab = 0f
-        for (t in templatesHabilidade) {
-            val s = dice(mascaraHab, t)
-            if (s > melhorScoreHab) { melhorScoreHab = s; melhorHab = t.nome }
+    private fun lerCru(b: Bitmap, w: Int): LeituraCrua {
+        val h = b.height
+        if (pixels.size < w * h) pixels = IntArray(w * h)
+        b.getPixels(pixels, 0, w, 0, 0, w, h)
+        // Habilidade: rotulo muda devagar, 1 a cada 2 quadros basta
+        // (score/nome do cache no quadro pulado). Contexto: TODO quadro.
+        quadrosDesdeHab++
+        // Cache so vale com rotulo confiante: sem rotulo (roda aberta/
+        // menu), recalcula todo quadro pra reacquirir na hora.
+        if (quadrosDesdeHab >= 2 || cacheHabScore < 0.32f) {
+            quadrosDesdeHab = 0
+            val totalHab = mascara(CAIXA_HABILIDADE, w, h)
+            var melhorHab: String? = null
+            var melhorScoreHab = 0f
+            for (t in templatesHabilidade) {
+                val s = dice(totalHab, t)
+                if (s > melhorScoreHab) { melhorScoreHab = s; melhorHab = t.nome }
+            }
+            cacheHabNome = melhorHab; cacheHabScore = melhorScoreHab
         }
-        val mascaraCtx = mascara(b, CAIXA_CONTEXTO)
-        val scoreAtaque = dice(mascaraCtx, templateAtaque)
-        val scoreDefesa = maxOf(
-            dice(mascaraCtx, templateDefesa),
-            dice(mascara(b, CAIXA_ROUBADA), templateRoubada)
-        )
+        val totalCtx = mascara(CAIXA_CONTEXTO, w, h)
+        val scoreAtaque = dice(totalCtx, templateAtaque)
+        var scoreDefesa = dice(totalCtx, templateDefesa)
+        // Roubada so quando pode virar o contexto: se defesa ja venceu
+        // com folga do limiar, o max() nao muda atacando nem o portao.
+        if (!(scoreDefesa >= 0.75f && scoreDefesa > scoreAtaque)) {
+            val totalRoubada = mascara(CAIXA_ROUBADA, w, h)
+            scoreDefesa = maxOf(scoreDefesa, dice(totalRoubada, templateRoubada))
+        }
         val scoreCtx = maxOf(scoreAtaque, scoreDefesa)
-        val (r, g, bl) = mediaRegiao(b, 830, 330)
-        val s = sinaisJanela(b)
+        val (r, g, bl) = mediaRegiao(w, h, 830, 330)
+        val s = sinaisJanela(w, h)
         return LeituraCrua(
-            habilidade = if (melhorScoreHab >= 0.32f) melhorHab else null,
-            scoreHab = melhorScoreHab,
+            habilidade = if (cacheHabScore >= 0.32f) cacheHabNome else null,
+            scoreHab = cacheHabScore,
             atacando = if (scoreCtx >= 0.35f) scoreAtaque > scoreDefesa else null,
             scoreCtx = scoreCtx,
             habilidadePronta = g > 150 && g > r + 40 && g > bl + 40,
@@ -379,30 +510,42 @@ object LeitorTela {
         Bitmap.createBitmap(b, 0, 0, b.width, b.height, m, true)
     } catch (_: Throwable) { null }
 
-    fun ler(b: Bitmap): EstadoJogo {
+    /**
+     * Le um quadro. [larguraUtil] < b.width quando o bitmap da captura
+     * tem padding de rowStride: le so a area util, sem criar bitmap
+     * recortado a cada quadro.
+     */
+    fun ler(b: Bitmap, larguraUtil: Int = b.width): EstadoJogo {
         if (b.isRecycled || b.width <= 0 || b.height <= 0) return EstadoJogo()
-        // Normalizacao: os templates sao de quadro PAISAGEM (2400x1080).
-        // Se o quadro veio em retrato (bot iniciado com celular em pe, jogo
-        // rotacionado dentro do espelho), tenta as duas rotacoes e fica com
-        // a que casar melhor - em vez de nunca detectar nada.
+        val inicioNs = System.nanoTime()
+        if (ultimoInicioNs > 0L) {
+            val dt = (inicioNs - ultimoInicioNs) / 1_000_000f
+            if (dt in 1f..1000f) dtQuadroMs = 0.7f * dtQuadroMs + 0.3f * dt
+        }
+        ultimoInicioNs = inicioNs
         var crua: LeituraCrua
-        if (b.width >= b.height) {
-            crua = lerCru(b)
+        var quadroW = larguraUtil
+        if (larguraUtil >= b.height) {
+            crua = lerCru(b, larguraUtil)
         } else {
+            // Quadro em retrato: tenta as duas rotacoes, fica com a
+            // que casar melhor (templates sao de paisagem).
             crua = LeituraCrua(null, 0f, null, 0f, false)
             for (graus in floatArrayOf(90f, -90f)) {
                 val rot = rotacionar(b, graus) ?: continue
                 try {
-                    val tentativa = lerCru(rot)
-                    if (tentativa.melhorScore > crua.melhorScore) crua = tentativa
+                    val tentativa = lerCru(rot, rot.width)
+                    if (tentativa.melhorScore > crua.melhorScore) {
+                        crua = tentativa; quadroW = rot.width
+                    }
                 } finally {
                     try { rot.recycle() } catch (_: Throwable) {}
                 }
             }
         }
+        deteccaoMs = 0.7f * deteccaoMs +
+            0.3f * ((System.nanoTime() - inicioNs) / 1_000_000f)
 
-        // Segura a ultima leitura valida por ate 2 quadros indefinidos
-        // (roda de habilidades aberta, transicao, rebote).
         val habilidade: String?
         if (crua.habilidade != null) {
             habilidade = crua.habilidade
@@ -421,12 +564,18 @@ object LeitorTela {
             atacando = ultimoAtacando
         } else atacando = null
 
-        // Cerebro de entidades: meu anel e azul atacando, vermelho
-        // defendendo (a cor vira com o lado da quadra - teste nos videos).
-        // Sem contexto, nao da pra dizer quem sou eu: entidades ficam -1.
+        // Sem contexto, nao da pra dizer quem sou eu: entidades -1.
         val (euX, euY, opX, opY) = if (atacando == null)
             listOf(-1f, -1f, -1f, -1f)
         else listOf(crua.azulX, crua.azulY, crua.vermelhoX, crua.vermelhoY)
+        // Previsao compensando a latencia do laco (deteccao + gesto):
+        // posicao prevista = atual + velocidade * fator, fator em
+        // quadros, limitado pra nao extrapolar drible nenhum.
+        val fator = ((deteccaoMs + 30f) / maxOf(dtQuadroMs, 1f)).coerceIn(0f, 2.5f)
+        val (euPrevX, euPrevY) = if (atacando == null || euX < 0f) -1f to -1f
+            else rastreadorEu.previsaoApos(fator)
+        val (opPrevX, opPrevY) = if (atacando == null || opX < 0f) -1f to -1f
+            else rastreadorAlvo.previsaoApos(fator)
         fun perto(x1: Float, y1: Float, x2: Float, y2: Float, raio: Float) =
             x1 >= 0f && x2 >= 0f && kotlin.math.hypot(x1 - x2, y1 - y2) < raio
         val oponentePerto = perto(euX, euY, opX, opY, 0.20f)
@@ -436,19 +585,19 @@ object LeitorTela {
             atacando = atacando,
             habilidadePrincipal = habilidade,
             moralPassada = if (habilidade == "Passada do Rei" && crua.habilidadePronta) 1300 else null,
-            quadroLargura = b.width,
+            quadroLargura = quadroW,
             quadroAltura = b.height,
             scoreHabilidade = crua.scoreHab,
             scoreContexto = crua.scoreCtx,
             habilidadePronta = crua.habilidadePronta,
             bolaSubindo = crua.bolaSubindo,
             atacanteAnimandoArremesso = crua.bolaSubindo,
-            // Oponente perto de verdade (centroides) manda; sinal antigo
-            // de contagem so como reserva quando nao viu os dois aneis.
             anelPerto = oponentePerto,
             euX = euX, euY = euY, euNesteQuadro = atacando != null && crua.euNesteQuadro,
             oponenteX = opX, oponenteY = opY,
             oponenteNesteQuadro = atacando != null && crua.oponenteNesteQuadro,
+            euPrevX = euPrevX, euPrevY = euPrevY,
+            oponentePrevX = opPrevX, oponentePrevY = opPrevY,
             bolaX = crua.bolaX, bolaY = crua.bolaY,
             oponentePerto = oponentePerto,
             bolaPertoDeMim = perto(euX, euY, crua.bolaX, crua.bolaY, 0.16f),

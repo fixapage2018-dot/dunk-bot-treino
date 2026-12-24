@@ -187,7 +187,9 @@ class ToqueService : AccessibilityService() {
         val ax = alvoX ?: return
         val ay = alvoY ?: return
         val caminho = Path().apply { moveTo(centroX, centroY); lineTo(ax, ay) }
-        val stroke = GestureDescription.StrokeDescription(caminho, 0, 200L, true)
+        // Segmento curto (v27): a direcao so muda no fim do segmento,
+        // entao 200-300ms era latencia de movimento por cima da deteccao.
+        val stroke = GestureDescription.StrokeDescription(caminho, 0, 100L, true)
         posX = ax; posY = ay
         despachar(stroke)
     }
@@ -204,7 +206,7 @@ class ToqueService : AccessibilityService() {
         val intensidade = Random.nextDouble(0.92, 1.0).toFloat()
         val destinoX = centroX + ox * intensidade
         val destinoY = centroY + oy * intensidade
-        val duracao = Random.nextLong(180L, 301L)
+        val duracao = Random.nextLong(90L, 141L) // curto: direcao nova a cada ~0,1s
         // continueStroke exige o caminho comecando onde o segmento anterior
         // terminou (posX, posY) - e isso que mantem o dedo sem levantar.
         val caminho = Path().apply { moveTo(posX, posY); lineTo(destinoX, destinoY) }

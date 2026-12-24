@@ -35,6 +35,12 @@ data class EstadoJogo(
     // pelo tracking). Toco/roubada so com true + perto confirmado;
     // movimento pode usar a previsao (nao some por 1 quadro falho).
     val oponenteNesteQuadro: Boolean = false,
+    // Posicoes PREVISTAS compensando a latencia do laco (atual +
+    // velocidade * latencia/dt, ver LeitorTela/RastreadorAlvo).
+    // Movimento usa a prevista; toco/roubada NAO (so visto+perto+
+    // confirmado nas posicoes atuais). -1 = sem rastro/sem contexto.
+    val euPrevX: Float = -1f, val euPrevY: Float = -1f,
+    val oponentePrevX: Float = -1f, val oponentePrevY: Float = -1f,
     val bolaX: Float = -1f, val bolaY: Float = -1f,
     val oponentePerto: Boolean = false,     // centroide do anel oposto perto do meu
     val bolaPertoDeMim: Boolean = false,
@@ -77,7 +83,10 @@ enum class Acao {
     // Repertorio de combos (pesquisa de partidas/guias): nao e 1 combo so.
     CARGA_GIRO_ENTERRADA, GIRAR_SALTAR_TRAS, COM_UMA_MAO, ENTERRADA_TANQUE,
     CORTAR_SEM_BOLA, PUMP_FAKE, STEP_BACK, PULL_UP, SCREEN_SEM_BOLA,
-    REBOTE, CONTEST_DEFESA, DASH_RECUPERACAO
+    REBOTE, CONTEST_DEFESA, DASH_RECUPERACAO,
+    // James '16 (kit novo do Fixa, buff 23/12/2026):
+    SIDE_DRIBBLE_POST_FADE, SHOULDER_DROP_EXPLOSIVE, TOMAHAWK_SLAM,
+    DOMINANT_JUMPER, POST_STEPBACK, CHASEDOWN_BLOCK
 }
 
 data class Decisao(val acao: Acao, val motivo: String)
@@ -139,7 +148,7 @@ object MotorDecisao {
                 // Toco SO com oponente perto de verdade + bola subindo.
                 // (Antes: toco no ar sem inimigo - autoclicker, relato Fixa.)
                 opConfirmado && (e.atacanteAnimandoArremesso || e.bolaSubindo) ->
-                    Decisao(Acao.NEGACAO_ABSOLUTA, "alvo perto confirmado (dist %.2f) + bola subindo: toco".format(ConfirmacaoOponente.distancia(e)))
+                    Decisao(Acao.CHASEDOWN_BLOCK, "alvo perto confirmado (dist %.2f) + bola subindo: toco".format(ConfirmacaoOponente.distancia(e)))
                 opConfirmado -> Repertorio.defesa(e)
                 // Rebote: bola subindo (arremesso no ar) sem oponente colado
                 // = disputar o rebote embaixo do garrafao (relato Fixa: parado
@@ -156,9 +165,9 @@ object MotorDecisao {
         if (e.doisMarcando || (e.companheiroLivre == true && (e.defensorDistanciaM ?: 9f) < 2f))
             return Decisao(Acao.PASSAR_LIVRE, "defensor colado/dois em cima: bola no companheiro livre")
         if (e.defensorRecuou) {
-            return if ((e.moralPassada ?: 0) >= 1300)
-                Decisao(Acao.PASSADA_DO_REI, "defensor fechou infiltracao e ha Moral: side-step + arremesso")
-            else Decisao(Acao.FADEAWAY, "defensor recuou, sem Moral p/ Passada: Fadeaway Infiltrado")
+            // James '16 pos-buff: meia distancia Ball-Dominant forte;
+            // defensor recuou = Dominant Jumper / step-back do Forward Post.
+            return Decisao(Acao.DOMINANT_JUMPER, "defensor recuou: Dominant Jumper (buff meia distancia)")
         }
         // Repertorio variado por contexto, sem repetir sempre o mesmo combo.
         val combo = Repertorio.comboAtaque(e)
@@ -183,7 +192,7 @@ object MotorAssistido {
             val opConfirmado = ConfirmacaoOponente.atualizar(e)
             return when {
                 opConfirmado && (e.bolaSubindo || e.atacanteAnimandoArremesso) ->
-                    Decisao(Acao.NEGACAO_ABSOLUTA, "assistido: alvo perto confirmado (dist %.2f) + bola subindo, toco".format(ConfirmacaoOponente.distancia(e)))
+                    Decisao(Acao.CHASEDOWN_BLOCK, "assistido: alvo perto confirmado (dist %.2f) + bola subindo, toco".format(ConfirmacaoOponente.distancia(e)))
                 opConfirmado -> Repertorio.defesa(e)
                 e.bolaSubindo -> Decisao(Acao.REBOTE, "assistido: bola no ar, rebote")
                 else -> Decisao(Acao.AGUARDAR_LEITURA, "assistido: defendendo com voce, esperando janela")

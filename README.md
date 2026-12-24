@@ -8,9 +8,12 @@ sempre visível e toca nos botões do HUD. Nada escondido, sem ranked.
 
 - `MainActivity.kt` — tela de preparo: permissões de sobreposição, acessibilidade e captura.
 - `BotService.kt` — captura de tela com permissão (MediaProjection), laço de leitura
-  (~8x/s, leve pro Helio G99 Ultra), overlay com decisão + PARAR, execução dos toques.
-- `LeitorTela.kt` — leitura inicial por cor nas regiões fixas do HUD (versão 1;
-  templates dos rótulos entram na calibração ao vivo).
+  rápido sem sleep fixo em partida (fps/ms por quadro no overlay e no relatório de
+  sessão), overlay com decisão + PARAR, execução dos toques.
+- `LeitorTela.kt` — templates de HUD + anéis/ícone por cor numa passada só nos pixels,
+  ROI ao redor do alvo rastreado (passo 4 fora, quadro-chave completo a cada 6) e
+  previsão de posição compensando a latência pro movimento (toco/roubada só com alvo
+  visto neste quadro, perto e confirmado).
 - `Decisao.kt` — regras do playbook: infiltrar com Carga do Tanque → enterrar,
   passar pro livre, Passada do Rei/Fadeaway quando o defensor recua, espaçar sem
   bola pro Concentrado 3, Negação Absoluta na animação do atacante.

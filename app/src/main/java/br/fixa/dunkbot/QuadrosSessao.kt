@@ -47,26 +47,32 @@ object QuadrosSessao {
      * Oferece um quadro; salva so se passou o intervalo e nao bateu o teto.
      * Chamar so com portao de partida aberto (quadro de menu nao vira dataset).
      */
-    fun oferecer(contexto: Context, quadro: Bitmap, modo: ModoBot,
-                 estado: EstadoJogo, decisao: Decisao) {
+    private val travaArquivo = Any()
+
+    /**
+     * [larguraUtil] < quadro.width quando a captura tem padding.
+     * A copia reduzida e feita na hora (o bitmap da captura e
+     * reutilizado no proximo quadro), mas comprimir/gravar roda em
+     * outra thread: JPEG no laco de leitura era um pico de dezenas
+     * de ms a cada 3s bem no meio da partida.
+     */
+    fun oferecer(contexto: Context, quadro: Bitmap, larguraUtil: Int,
+                 modo: ModoBot, estado: EstadoJogo, decisao: Decisao) {
         val agora = System.currentTimeMillis()
         if (agora - ultimoSalvoMs < INTERVALO_MS || contador >= MAX_QUADROS) return
-        if (quadro.isRecycled || quadro.width <= 0 || quadro.height <= 0) return
+        if (quadro.isRecycled || larguraUtil <= 0 || quadro.height <= 0) return
         ultimoSalvoMs = agora
         try {
-            val dir = pasta(contexto); dir.mkdirs()
             contador++
             val nome = "quadro-%03d.jpg".format(contador)
+            val numero = contador
             // Metade da captura (600x270): leve pra mandar, suficiente pra rotular.
+            val recorte = if (larguraUtil < quadro.width)
+                Bitmap.createBitmap(quadro, 0, 0, larguraUtil, quadro.height) else quadro
             val pequeno = Bitmap.createScaledBitmap(
-                quadro, maxOf(1, quadro.width / 2), maxOf(1, quadro.height / 2), true)
-            try {
-                FileOutputStream(File(dir, nome)).use {
-                    pequeno.compress(Bitmap.CompressFormat.JPEG, 70, it)
-                }
-            } finally {
-                if (pequeno !== quadro) try { pequeno.recycle() } catch (_: Throwable) {}
-            }
+                recorte, maxOf(1, larguraUtil / 2), maxOf(1, quadro.height / 2), true)
+            if (recorte !== quadro && recorte !== pequeno)
+                try { recorte.recycle() } catch (_: Throwable) {}
             val ctx = when (estado.atacando) { true -> "ATAQUE"; false -> "DEFESA"; null -> "SEM_LEITURA" }
             fun pos(x: Float, y: Float) = if (x < 0f) "" else "%.3f;%.3f".format(x, y)
             val linha = "$nome;${SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(agora))};" +
@@ -74,11 +80,25 @@ object QuadrosSessao {
                 "euVisto=${estado.euNesteQuadro};oponente=${pos(estado.oponenteX, estado.oponenteY)};" +
                 "oponenteVisto=${estado.oponenteNesteQuadro};iconeBola=${pos(estado.iconeBolaX, estado.iconeBolaY)};" +
                 "decisao=${decisao.acao}\n"
-            val indice = File(dir, "indice.csv")
-            if (!indice.exists()) indice.writeText(
-                "arquivo;hora;modo;contexto;eu;euVisto;oponente;oponenteVisto;iconeBola;decisao\n")
-            indice.appendText(linha)
-            totalSalvos = contador
+            val dir = pasta(contexto)
+            Thread {
+                try {
+                    synchronized(travaArquivo) {
+                        dir.mkdirs()
+                        FileOutputStream(File(dir, nome)).use {
+                            pequeno.compress(Bitmap.CompressFormat.JPEG, 70, it)
+                        }
+                        val indice = File(dir, "indice.csv")
+                        if (!indice.exists()) indice.writeText(
+                            "arquivo;hora;modo;contexto;eu;euVisto;oponente;oponenteVisto;iconeBola;decisao\n")
+                        indice.appendText(linha)
+                        totalSalvos = numero
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    try { pequeno.recycle() } catch (_: Throwable) {}
+                }
+            }.start()
         } catch (_: Throwable) { /* dataset nunca derruba o bot */ }
     }
 

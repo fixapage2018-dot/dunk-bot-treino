@@ -9,8 +9,8 @@ android {
         applicationId = "br.fixa.dunkbot"
         minSdk = 26
         targetSdk = 34
-        versionCode = 26
-        versionName = "0.25-tracking-dataset"
+        versionCode = 28
+        versionName = "0.27-james16-rapido"
     }
     buildTypes { release { isMinifyEnabled = false } }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }

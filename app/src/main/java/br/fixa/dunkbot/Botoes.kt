@@ -59,6 +59,18 @@ object Botoes {
         Acao.CONTEST_DEFESA -> listOf(PRINCIPAL_INFERIOR to 500L)
         Acao.DASH_RECUPERACAO -> listOf(SLOT_1 to 350L)
         Acao.REBOTE -> listOf(PRINCIPAL_INFERIOR to 500L)
+        // James '16: slots estimados do arco direito (confirmar no HUD
+        // dele via relatorio/quadros; comando exato sem fonte oficial).
+        Acao.SIDE_DRIBBLE_POST_FADE ->
+            listOf(SLOT_4 to 380L, SLOT_3 to 420L, PRINCIPAL_INFERIOR to 600L)
+        Acao.SHOULDER_DROP_EXPLOSIVE ->
+            listOf(SLOT_3 to 400L, SLOT_1 to 300L, PRINCIPAL_INFERIOR to 600L)
+        Acao.TOMAHAWK_SLAM ->
+            listOf(SLOT_1 to 300L, PRINCIPAL_INFERIOR to 650L)
+        Acao.DOMINANT_JUMPER -> listOf(SLOT_4 to 350L, PRINCIPAL_INFERIOR to 650L)
+        Acao.POST_STEPBACK ->
+            listOf(SLOT_3 to 380L, SLOT_4 to 350L, PRINCIPAL_INFERIOR to 650L)
+        Acao.CHASEDOWN_BLOCK -> listOf(PRINCIPAL_INFERIOR to 500L)
         Acao.ESPACAR_SEM_BOLA, Acao.CORTAR_SEM_BOLA, Acao.SCREEN_SEM_BOLA,
         Acao.DEFENDER_POSICAO, Acao.AGUARDAR_LEITURA -> emptyList()
     }

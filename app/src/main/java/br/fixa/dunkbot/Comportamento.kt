@@ -56,8 +56,15 @@ object Comportamento {
     private fun direcaoDefesa(e: EstadoJogo): Botoes.Movimento? {
         // Sem circulo de marcacao percebido: parado. Nada de deslize sorteado.
         if (e.oponenteX < 0f) { ultimoAlvo = "PARADO_SEM_ALVO"; return null }
-        val vx = e.oponenteX - e.euX
-        val vy = e.oponenteY - e.euY
+        // Mira na posicao PREVISTA do alvo (latencia compensada): num
+        // jogo rapido, correr pra onde ele estava e chegar atrasado.
+        // A exigencia de alvo percebido/rastreado nao muda.
+        val alvoX = if (e.oponentePrevX >= 0f) e.oponentePrevX else e.oponenteX
+        val alvoY = if (e.oponentePrevY >= 0f) e.oponentePrevY else e.oponenteY
+        val euX = if (e.euPrevX >= 0f) e.euPrevX else e.euX
+        val euY = if (e.euPrevY >= 0f) e.euPrevY else e.euY
+        val vx = alvoX - euX
+        val vy = alvoY - euY
         val dist = hypot(vx, vy)
         if (dist <= DIST_CONTEST) {
             // Chegou: fica parado contestando. Sem micro-recuo, sem colar.
@@ -77,11 +84,14 @@ object Comportamento {
         if (e.iconeBolaX < 0f) { ultimoAlvo = "PARADO_SEM_ALVO"; return null }
         // Cesta tem que estar acima de mim; na altura dela ou acima, parar -
         // nunca correr pra tras da quadra atras de referencia fixa.
-        if (e.euY <= CESTA_Y + 0.06f) {
+        // Posicao prevista (latencia compensada) pra nao passar do ponto.
+        val euX = if (e.euPrevX >= 0f) e.euPrevX else e.euX
+        val euY = if (e.euPrevY >= 0f) e.euPrevY else e.euY
+        if (euY <= CESTA_Y + 0.06f) {
             ultimoAlvo = "CESTA_NA_ALTURA_PARADO"; return null
         }
-        val vx = CESTA_X - e.euX
-        val vy = CESTA_Y - e.euY
+        val vx = CESTA_X - euX
+        val vy = CESTA_Y - euY
         val dist = hypot(vx, vy)
         val distParar = if (e.euComBola) DIST_CESTA_COM_BOLA else DIST_CESTA_SEM_BOLA
         if (dist <= distParar) {
@@ -145,23 +155,26 @@ object Repertorio {
         val moralPronta = (e.moralPassada ?: 0) >= 1300 || e.habilidadePronta
         return when {
             // Defensor colado: giro, fadeaway, girar-e-saltar, passada.
+            // James '16 colado: Side Dribble->Forward Post->Turn&Fade
+            // (buff: sem exigir Super Physique/2s), Shoulder Drop->
+            // Explosive Start, Forward Post->Step-back.
             e.anelPerto -> escolher(listOf(
-                Acao.GIRO_TANQUE to 30,
-                Acao.FADEAWAY to 25,
-                Acao.GIRAR_SALTAR_TRAS to 20,
-                Acao.CARGA_GIRO_ENTERRADA to 25
-            ) + if (moralPronta) listOf(Acao.PASSADA_DO_REI to 25) else emptyList())
+                Acao.SIDE_DRIBBLE_POST_FADE to 35,
+                Acao.SHOULDER_DROP_EXPLOSIVE to 30,
+                Acao.POST_STEPBACK to 20,
+                Acao.DOMINANT_JUMPER to 15
+            ))
             // Angulo livre: combos que terminam em cesta, variando a entrada.
+            // Angulo livre '16: Shoulder Drop/Explosive -> Tomahawk,
+            // Dominant Jumper de meia distancia (buff), pull-up.
             else -> escolher(listOf(
-                Acao.INFILTRAR_CARGA_ENTERRADA to 26,
-                Acao.CARGA_GIRO_ENTERRADA to 22,
-                Acao.ENTERRADA_TANQUE to 16,
-                Acao.COM_UMA_MAO to 14,
-                Acao.PULL_UP to 10,
-                Acao.PUMP_FAKE to 7,
-                Acao.STEP_BACK to 7,
-                Acao.CONCENTRADO_3 to 5
-            ) + if (moralPronta) listOf(Acao.PASSADA_DO_REI to 20) else emptyList())
+                Acao.TOMAHAWK_SLAM to 30,
+                Acao.SHOULDER_DROP_EXPLOSIVE to 25,
+                Acao.DOMINANT_JUMPER to 20,
+                Acao.SIDE_DRIBBLE_POST_FADE to 10,
+                Acao.PULL_UP to 8,
+                Acao.PUMP_FAKE to 7
+            ))
         }
     }
 

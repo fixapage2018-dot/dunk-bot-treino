@@ -73,6 +73,14 @@ class BotService : Service() {
     // outro gravador); listener >0 e quadros 0 = leitor travado.
     @Volatile private var disparosListener = 0L
     @Volatile private var quadrosPegos = 0L
+    // Velocidade (v27): bitmap da captura REUTILIZADO (antes alocava e
+    // reciclava um 1200x540 a cada quadro) + tempos pro overlay.
+    private var bitmapCaptura: Bitmap? = null
+    private var ultimoInicioQuadroNs = 0L
+    private var ultimoOverlayMs = 0L
+    private var emaIntervaloMs = 50f
+    private var emaDeteccaoMs = 0f
+    private var emaTotalMs = 0f
     private var fioCaptura: android.os.HandlerThread? = null
     private var handlerCaptura: Handler? = null
 
@@ -226,10 +234,9 @@ class BotService : Service() {
         while (ativo) {
             try {
                 verificarRotacao()
+                val inicioQuadroNs = System.nanoTime()
                 val imagem = leitor?.acquireLatestImage()
                 if (imagem != null) {
-                    var bitmap: Bitmap? = null
-                    var quadro: Bitmap? = null
                     try {
                     val planos = imagem.planes
                     if (planos.isEmpty()) throw IllegalStateException("quadro sem planos")
@@ -239,15 +246,25 @@ class BotService : Service() {
                     val larguraReal = capturaLargura + (plano.rowStride - plano.pixelStride * capturaLargura) / plano.pixelStride
                     if (larguraReal < capturaLargura || larguraReal > capturaLargura * 2)
                         throw IllegalStateException("larguraReal estranha: $larguraReal")
-                    bitmap = Bitmap.createBitmap(larguraReal, capturaAltura, Bitmap.Config.ARGB_8888)
+                    // Bitmap reutilizado entre quadros; padding de
+                    // rowStride vira larguraUtil no LeitorTela, sem
+                    // bitmap recortado novo a cada quadro.
+                    var bitmap = bitmapCaptura
+                    if (bitmap == null || bitmap.width != larguraReal ||
+                        bitmap.height != capturaAltura || bitmap.isRecycled) {
+                        bitmap = Bitmap.createBitmap(larguraReal, capturaAltura, Bitmap.Config.ARGB_8888)
+                        bitmapCaptura = bitmap
+                    }
+                    buffer.rewind()
                     bitmap.copyPixelsFromBuffer(buffer)
                     try { imagem.close() } catch (_: Throwable) {}
-                    quadro = if (larguraReal != capturaLargura)
-                        Bitmap.createBitmap(bitmap, 0, 0, capturaLargura, capturaAltura) else bitmap
+                    val quadro = bitmap
+                    val capturaMs = (System.nanoTime() - inicioQuadroNs) / 1_000_000f
 
                     ultimoQuadroMs = System.currentTimeMillis(); quadrosPegos++
-                    val inicioQuadroMs = System.currentTimeMillis()
-                    val estado = LeitorTela.ler(quadro)
+                    val inicioDeteccaoNs = System.nanoTime()
+                    val estado = LeitorTela.ler(quadro, capturaLargura)
+                    val deteccaoMs = (System.nanoTime() - inicioDeteccaoNs) / 1_000_000f
                     // PORTAO: so age com certeza de partida (HUD confiante
                     // por quadros seguidos). Menu/carregamento/leitura fraca
                     // = zero cliques, zero joystick.
@@ -258,15 +275,25 @@ class BotService : Service() {
                     val hab = estado.habilidadePrincipal ?: "-"
                     // Diagnostico no overlay: quadro real, scores dos templates
                     // e se o servico de toques esta conectado/gesticulando.
-                    val diag = "quadro ${estado.quadroLargura}x${estado.quadroAltura} total $quadrosPegos" +
-                        " hab %.2f ctx %.2f".format(estado.scoreHabilidade, estado.scoreContexto) +
-                        " | toques ${if (ToqueService.instancia != null) "SIM" else "NAO"}" +
-                        " gesto ${ToqueService.estadoGesto()}"
-                    handler.post { textoDecisao?.text =
-                        "TREINO ${modo.name} $ctx | $hab: ${decisao.acao}" +
-                        " alvo ${Comportamento.nomeFase()}\n" +
-                        "${PortaoPartida.descricao(estado)}\n" +
-                        "${estado.resumoEntidades()}\n${decisao.motivo}\n$diag" }
+                    // Overlay no maximo ~8x/s: postar texto a cada quadro
+                    // roubava tempo do laco (e ninguem le a 30fps).
+                    val agoraOverlay = System.currentTimeMillis()
+                    if (agoraOverlay - ultimoOverlayMs >= 120) {
+                        ultimoOverlayMs = agoraOverlay
+                        val diag = "quadro ${estado.quadroLargura}x${estado.quadroAltura} total $quadrosPegos" +
+                            " hab %.2f ctx %.2f".format(estado.scoreHabilidade, estado.scoreContexto) +
+                            " | fps %.0f det %.0fms total %.0fms".format(
+                                if (emaIntervaloMs > 0f) 1000f / emaIntervaloMs else 0f,
+                                emaDeteccaoMs, emaTotalMs) +
+                            " | toques ${if (ToqueService.instancia != null) "SIM" else "NAO"}" +
+                            " gesto ${ToqueService.estadoGesto()}"
+                        val textoOverlay =
+                            "TREINO ${modo.name} $ctx | $hab: ${decisao.acao}" +
+                            " alvo ${Comportamento.nomeFase()}\n" +
+                            "${PortaoPartida.descricao(estado)}\n" +
+                            "${estado.resumoEntidades()}\n${decisao.motivo}\n$diag"
+                        handler.post { textoDecisao?.text = textoOverlay }
+                    }
 
                     val agora = System.currentTimeMillis()
                     val toques = ToqueService.instancia
@@ -277,12 +304,21 @@ class BotService : Service() {
                     // ASSISTIDO: joystick e 100% do Fixa, bot nao toca.
                     val mov = if (modo == ModoBot.AUTOMATICO)
                         Comportamento.direcao(estado) else null
+                    val totalMs = (System.nanoTime() - inicioQuadroNs) / 1_000_000f
+                    val intervaloMs = if (ultimoInicioQuadroNs > 0L)
+                        (inicioQuadroNs - ultimoInicioQuadroNs) / 1_000_000f else -1f
+                    ultimoInicioQuadroNs = inicioQuadroNs
+                    if (intervaloMs > 0f) emaIntervaloMs =
+                        0.8f * emaIntervaloMs + 0.2f * intervaloMs
+                    emaDeteccaoMs = 0.8f * emaDeteccaoMs + 0.2f * deteccaoMs
+                    emaTotalMs = 0.8f * emaTotalMs + 0.2f * totalMs
                     RelatorioSessao.quadro(modo, estado, decisao, podeClicar,
-                        mov?.dx ?: 0f, mov?.dy ?: 0f)
+                        mov?.dx ?: 0f, mov?.dy ?: 0f,
+                        capturaMs, deteccaoMs, totalMs, intervaloMs)
                     // Dataset: 1 quadro a cada ~3s SO em partida (portao
-                    // aberto), leve, junto do relatorio pro Fixa mandar.
+                    // aberto); compressao fora do laco (QuadrosSessao).
                     if (PortaoPartida.aberto)
-                        QuadrosSessao.oferecer(this, quadro, modo, estado, decisao)
+                        QuadrosSessao.oferecer(this, quadro, capturaLargura, modo, estado, decisao)
                     val raio = minOf(largura, altura) * 0.13f
                     if (modo == ModoBot.AUTOMATICO && podeClicar && mov != null) {
                         toques?.manterJoystick(mov.dx * raio, mov.dy * raio, largura, altura)
@@ -294,12 +330,14 @@ class BotService : Service() {
                     // 800-1150ms e esperas +-25%): nada de padrao igualzinho.
                     val cooldownAcao = when (decisao.acao) {
                         Acao.ROUBADA -> Limiares.COOLDOWN_ROUBADA_MS
-                        Acao.NEGACAO_ABSOLUTA, Acao.CONTEST_DEFESA -> Limiares.COOLDOWN_TOCO_MS
+                        Acao.NEGACAO_ABSOLUTA, Acao.CHASEDOWN_BLOCK, Acao.CONTEST_DEFESA -> Limiares.COOLDOWN_TOCO_MS
                         Acao.PASSADA_DO_REI -> Limiares.COOLDOWN_PASSADA_MS
                         Acao.INFILTRAR_CARGA_ENTERRADA, Acao.GIRO_TANQUE,
                         Acao.CARGA_GIRO_ENTERRADA, Acao.GIRAR_SALTAR_TRAS,
                         Acao.COM_UMA_MAO, Acao.ENTERRADA_TANQUE,
                         Acao.FADEAWAY, Acao.CONCENTRADO_3, Acao.PUMP_FAKE, Acao.STEP_BACK,
+                        Acao.SIDE_DRIBBLE_POST_FADE, Acao.SHOULDER_DROP_EXPLOSIVE,
+                        Acao.TOMAHAWK_SLAM, Acao.DOMINANT_JUMPER, Acao.POST_STEPBACK,
                         Acao.PULL_UP -> Limiares.COOLDOWN_COMBO_MS
                         Acao.REBOTE -> Limiares.COOLDOWN_REBOTE_MS
                         else -> proximoCooldownMs
@@ -328,7 +366,7 @@ class BotService : Service() {
                             // errada): esperas pela metade e SEM dormir
                             // depois do ultimo toque (era 600ms mortos
                             // travando o laco a cada acao).
-                            val latenciaMs = System.currentTimeMillis() - inicioQuadroMs
+                            val latenciaMs = ((System.nanoTime() - inicioQuadroNs) / 1_000_000L)
                             for ((i, par) in seq.withIndex()) {
                                 val (ponto, espera) = par
                                 // ASSISTIDO defendendo: nunca tocar o slot
@@ -359,20 +397,23 @@ class BotService : Service() {
                         }
                     }
                     } finally {
-                        // v7: imagem sempre fechada e bitmaps reciclados -
-                        // 8 quadros/s de 2400x1080 sem reciclar = pressao de
-                        // memoria ate o processo morrer.
+                        // Imagem sempre fechada; bitmap da captura e
+                        // reutilizado no proximo quadro (sem reciclar).
                         try { imagem.close() } catch (_: Throwable) {}
-                        try { if (quadro != null && quadro !== bitmap) quadro.recycle() } catch (_: Throwable) {}
-                        try { bitmap?.recycle() } catch (_: Throwable) {}
                     }
                 } else {
-                    // Sem quadro = sem certeza de partida: SOLTA o joystick.
-                    // Arrastar no escuro era clicar no menu sem parar.
-                    try { ToqueService.instancia?.soltarJoystick() } catch (_: Throwable) {}
+                    // Null entre quadros e NORMAL num laco mais rapido
+                    // que o espelho: so solta o joystick se ficar >250ms
+                    // sem quadro (sem certeza de partida = nao arrasta).
+                    if (ultimoQuadroMs > 0 &&
+                        System.currentTimeMillis() - ultimoQuadroMs > 250) {
+                        try { ToqueService.instancia?.soltarJoystick() } catch (_: Throwable) {}
+                    }
                     recuperarCapturaSeTravou()
                     if (ultimoQuadroMs > 0 &&
-                        System.currentTimeMillis() - ultimoQuadroMs > 2000) {
+                        System.currentTimeMillis() - ultimoQuadroMs > 2000 &&
+                        System.currentTimeMillis() - ultimoOverlayMs >= 500) {
+                        ultimoOverlayMs = System.currentTimeMillis()
                         val causa = when {
                             disparosListener == 0L ->
                                 "espelho nao entrega: feche o gravador de tela, " +
@@ -393,7 +434,12 @@ class BotService : Service() {
                             "TREINO aguardando partida (sem quadro) - zero cliques\n" + diag }
                     }
                 }
-                Thread.sleep(if (PortaoPartida.aberto) 25 else 60) // em partida: laco rapido (jogo rapido)
+                // Em partida SEM sleep fixo: o ritmo e o do espelho/
+                // deteccao (null dorme 2ms e tenta de novo). Fora de
+                // partida, 20ms economiza bateria sem atrasar a abertura
+                // do portao. Antes: 25ms fixos somados a deteccao.
+                if (!PortaoPartida.aberto) Thread.sleep(20)
+                else if (imagem == null) Thread.sleep(2)
             } catch (e: Throwable) {
                 // v7: Throwable, nao so Exception - um Error aqui (ex.: OOM
                 // ou ExceptionInInitializerError) matava o processo inteiro.
