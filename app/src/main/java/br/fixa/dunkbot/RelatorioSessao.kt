@@ -157,7 +157,7 @@ object RelatorioSessao {
                     (if (estado.euComBola) " EU-COM-BOLA" else if (estado.companheiroComBola) " companheiro-com-bola" else "") +
                     " bolaSubindo=${estado.bolaSubindo} moral=${estado.moralPassada ?: -1} " +
                     "decisao=${decisao.acao} motivo=\"${decisao.motivo}\" " +
-                    "joystick=(%.2f,%.2f) fase=${Comportamento.nomeFase()} gesto=${ToqueService.estadoGesto()}"
+                    "joystick=(%.2f,%.2f) alvo=${Comportamento.nomeFase()} gesto=${ToqueService.estadoGesto()}"
                         .format(movDx, movDy))
             }
         }

@@ -1,187 +1,98 @@
 package br.fixa.dunkbot
 
-import kotlin.math.cos
-import kotlin.math.sin
+import kotlin.math.hypot
 import kotlin.random.Random
 
 /**
- * Comportamento tipo player real (pesquisa de partidas/guias do jogo):
- * jogador de verdade NAO empurra o joystick so pra frente. Ele sonda
- * lateralmente lendo o defensor, hesita, finta, muda de direcao, ataca em
- * diagonal, recua pra resetar a posse, sem bola espaça e corta, e na defesa
- * desliza acompanhando com micro-recuos. Esta maquina de fases reproduz esse
- * repertorio com duracoes e angulos variados - nunca um padrao mecanico.
+ * Movimento AUTOMATICO somente em direcao a alvo PERCEBIDO neste quadro
+ * (regra dura do relatorio de 2026-12-23 20:41: o automatico disparou 259
+ * gestos de joystick com AGUARDAR_LEITURA em 259/302 quadros, anel visto em
+ * 14,2% - correndo aleatorio e pra tras por fases sorteadas sem percepcao).
  *
- * Honesto: e coreografia de movimento baseada nos sinais que a leitura
- * entrega (ataque/defesa, bola, anel perto), nao visao perfeita dos 6.
+ * Acabou a maquina de fases aleatorias (SONDAR/FINTA/RECUAR/STEP_BACK...):
+ *  - DEFESA: alvo = circulo de marcacao do oponente percebido; corre pra ele
+ *    e PARA a distancia de contest (nao cola, nao recua, nao desliza no escuro).
+ *  - ATAQUE: exige meu anel E o icone-bola percebidos neste quadro; alvo =
+ *    cesta (referencia fixa do mapa de HUD, 488x170 em 1000x1000) e so anda
+ *    se a cesta estiver ACIMA de mim - nunca corre pra tras da quadra.
+ *  - Sem alvo percebido = null = joystick SOLTO, personagem parado.
+ *    Parado por falta de percepcao e o comportamento certo; correr cego nao.
+ *
+ * Honesto: a cesta nao e detectada por visao (estrutura fina, muda de zoom);
+ * por isso o ataque so anda com anel + icone-bola vistos e para perto dela.
  */
 object Comportamento {
 
-    enum class Fase {
-        SONDAR_LATERAL,   // com bola: vai-e-volta lateral lendo o defensor
-        HESITAR,          // alivia, quase para (mas nao para), ameaca arremesso
-        FINTA,            // desvio curto pra um lado e volta
-        ATACAR_DIAGONAL,  // infiltra em diagonal, nao reto
-        RECUAR_RESET,     // recua pra recomecar a posse (reset)
-        ESPACAR,          // sem bola: abre pro perimetro
-        CORTAR,           // sem bola: corte em direcao a cesta
-        DEFESA_DESLIZE,   // deslize lateral acompanhando
-        DEFESA_RECUO,     // micro-recuo mantendo entre homem e cesta
-        PUMP_FAKE,        // ameaca arremesso, defensor pula
-        STEP_BACK,        // recua criando espaco de arremesso
-        SCREEN,           // sem bola: sobe pra screen e rola
-        REBOTE,           // vai pra cesta disputar rebote
-        CLOSEOUT          // defesa: corre pra contestar arremessador
-    }
+    // Cesta no mapa de HUD dos videos do Fixa (analise/MAPA-HUD-VIDEO-TREINO).
+    private const val CESTA_X = 0.488f
+    private const val CESTA_Y = 0.170f
 
-    private var fase: Fase = Fase.SONDAR_LATERAL
-    private var fimFaseMs = 0L
-    private var lado = 1f                 // lado dominante da fase (-1/+1)
-    private var anguloBase = 0.0          // direcao base da fase (rad)
-    private var contextoAnterior: Boolean? = null
+    // Distancias em coordenadas normalizadas da tela (0..1), mesmas dos aneis.
+    private const val DIST_CONTEST = 0.085f  // defesa: parou aqui, contestando
+    private const val DIST_CESTA_COM_BOLA = 0.10f
+    private const val DIST_CESTA_SEM_BOLA = 0.16f // nao lotar o garrafao
 
-    fun reiniciar() {
-        fase = Fase.SONDAR_LATERAL; fimFaseMs = 0L; contextoAnterior = null
-    }
+    @Volatile private var ultimoAlvo = "PARADO_SEM_ALVO"
 
-    /** Nome da fase atual pro overlay (diagnostico honesto). */
-    fun nomeFase(): String = fase.name
+    fun reiniciar() { ultimoAlvo = "PARADO_SEM_ALVO" }
 
-    private fun duracao(f: Fase): Long = when (f) {
-        Fase.SONDAR_LATERAL -> Random.nextLong(700L, 1401L)
-        Fase.HESITAR -> Random.nextLong(350L, 701L)
-        Fase.FINTA -> Random.nextLong(280L, 501L)
-        Fase.ATACAR_DIAGONAL -> Random.nextLong(600L, 1101L)
-        Fase.RECUAR_RESET -> Random.nextLong(500L, 901L)
-        Fase.ESPACAR -> Random.nextLong(900L, 1601L)
-        Fase.CORTAR -> Random.nextLong(500L, 901L)
-        Fase.DEFESA_DESLIZE -> Random.nextLong(600L, 1101L)
-        Fase.DEFESA_RECUO -> Random.nextLong(400L, 801L)
-        Fase.PUMP_FAKE -> Random.nextLong(300L, 551L)
-        Fase.STEP_BACK -> Random.nextLong(350L, 601L)
-        Fase.SCREEN -> Random.nextLong(700L, 1201L)
-        Fase.REBOTE -> Random.nextLong(600L, 1001L)
-        Fase.CLOSEOUT -> Random.nextLong(400L, 701L)
-    }
+    /** Alvo atual do movimento pro overlay/relatorio (diagnostico honesto). */
+    fun nomeFase(): String = ultimoAlvo
 
     /**
-     * Proxima fase conforme contexto, com pesos de jogador real:
-     * com bola, sondar/hesitar/fintar antes de atacar; sem bola, espacar
-     * mais que cortar; defesa, deslizar mais que recuar.
+     * Direcao do joystick neste quadro, ou null = PARADO (soltar joystick).
+     * So retorna direcao com alvo percebido NESTE quadro: meu anel confirmado
+     * agora (nao o anel segurado por continuidade da leitura) + alvo.
      */
-    private fun proximaFase(e: EstadoJogo): Fase {
-        val sorteio = Random.nextInt(100)
-        return when {
-            e.atacando == false -> when {
-                e.anelPerto && sorteio < 30 -> Fase.DEFESA_RECUO
-                sorteio < 75 -> Fase.DEFESA_DESLIZE
-                else -> Fase.DEFESA_RECUO
-            }
-            e.comBola == false -> when {
-                sorteio < 40 -> Fase.ESPACAR
-                sorteio < 62 -> Fase.CORTAR
-                sorteio < 80 -> Fase.SCREEN
-                sorteio < 92 -> Fase.REBOTE
-                else -> Fase.SONDAR_LATERAL
-            }
-            else -> when (fase) {
-                // Depois de atacar/recuar, volta a sondar (nova leitura).
-                Fase.ATACAR_DIAGONAL, Fase.RECUAR_RESET -> when {
-                    sorteio < 55 -> Fase.SONDAR_LATERAL
-                    sorteio < 80 -> Fase.HESITAR
-                    else -> Fase.FINTA
-                }
-                // Sondando/hesitando/fintando: decide atacar, resetar ou seguir lendo.
-                else -> when {
-                    e.anelPerto && sorteio < 35 -> Fase.FINTA
-                    sorteio < 55 -> Fase.ATACAR_DIAGONAL
-                    sorteio < 65 -> Fase.SONDAR_LATERAL
-                    sorteio < 78 -> Fase.HESITAR
-                    sorteio < 86 -> Fase.FINTA
-                    sorteio < 92 -> Fase.PUMP_FAKE
-                    sorteio < 97 -> Fase.STEP_BACK
-                    else -> Fase.RECUAR_RESET
-                }
-            }
+    fun direcao(e: EstadoJogo): Botoes.Movimento? {
+        // Sem contexto de partida ou sem meu anel neste quadro: parado.
+        if (e.atacando == null || e.euX < 0f || !e.euNesteQuadro) {
+            ultimoAlvo = "PARADO_SEM_ALVO"; return null
         }
+        return if (e.atacando == false) direcaoDefesa(e) else direcaoAtaque(e)
     }
 
-    /**
-     * Direcao do joystick neste ciclo (dx, dy em -1..1; dy<0 = pra cima da
-     * tela, direcao geral da cesta nos quadros de treino). A direcao gira
-     * suavemente dentro da fase e troca de fase em tempos variados.
-     */
-    fun direcao(e: EstadoJogo, agoraMs: Long): Botoes.Movimento {
-        if (e.atacando != contextoAnterior) {
-            // Troca ataque<->defesa: fase nova na hora, sem carregar a antiga.
-            contextoAnterior = e.atacando
-            fimFaseMs = 0L
+    private fun direcaoDefesa(e: EstadoJogo): Botoes.Movimento? {
+        // Sem circulo de marcacao percebido: parado. Nada de deslize sorteado.
+        if (e.oponenteX < 0f) { ultimoAlvo = "PARADO_SEM_ALVO"; return null }
+        val vx = e.oponenteX - e.euX
+        val vy = e.oponenteY - e.euY
+        val dist = hypot(vx, vy)
+        if (dist <= DIST_CONTEST) {
+            // Chegou: fica parado contestando. Sem micro-recuo, sem colar.
+            ultimoAlvo = "ALVO_MARCACAO_PERTO_PARADO"; return null
         }
-        if (agoraMs >= fimFaseMs) {
-            fase = proximaFase(e)
-            fimFaseMs = agoraMs + duracao(fase)
-            if (Random.nextInt(100) < 30) lado = -lado
-            anguloBase = Random.nextDouble(-0.35, 0.35)
+        ultimoAlvo = "ALVO_MARCACAO"
+        val intensidade = when {
+            dist > 0.22f -> 1.0f   // longe: corre pro alvo
+            dist > 0.12f -> 0.7f   // aproxima sob controle
+            else -> 0.45f          // chegando: nao passa do alvo
         }
-        // Progresso 0..1 dentro da fase pra curvar a direcao (arco humano).
-        val restante = (fimFaseMs - agoraMs).coerceAtLeast(0L)
-        val progresso = 1f - (restante / 1200f).coerceIn(0f, 1f)
-        val curva = sin(progresso * Math.PI).toFloat() // 0 -> 1 -> 0
+        return Botoes.Movimento(vx / dist * intensidade, vy / dist * intensidade)
+    }
 
-        val (dx, dy) = when (fase) {
-            // Sondar: lateral forte, leve avanco, arco pro lado dominante.
-            Fase.SONDAR_LATERAL -> Pair(lado * (0.75f + 0.2f * curva), -0.25f - 0.2f * curva)
-            // Hesitar: intensidade baixa, micro vai-e-volta. Nunca zero.
-            Fase.HESITAR -> Pair(lado * 0.35f * (if (curva > 0.5f) 1f else -0.6f), -0.15f)
-            // Finta: desvio lateral rapido com leve recuo, depois volta.
-            Fase.FINTA -> Pair(lado * 0.95f, 0.25f - 0.55f * curva)
-            // Atacar: diagonal pra cesta, lado varia - nao e so pra frente.
-            Fase.ATACAR_DIAGONAL -> Pair(lado * (0.45f + 0.3f * curva), -0.9f)
-            // Reset: recua em diagonal abrindo espaco pra nova leitura.
-            Fase.RECUAR_RESET -> Pair(-lado * 0.5f, 0.8f)
-            // Espacar: afasta pro perimetro em arco.
-            Fase.ESPACAR -> Pair(lado * 0.7f, 0.55f + 0.25f * curva)
-            // Cortar: diagonal forte pra cesta sem bola.
-            Fase.CORTAR -> Pair(-lado * 0.55f, -0.85f)
-            // Defesa: deslize lateral acompanhando, leve ajuste de profundidade.
-            Fase.DEFESA_DESLIZE -> Pair(lado * 0.8f, 0.1f - 0.25f * curva)
-            // Defesa recuo: mantem entre homem e cesta sem colar.
-            Fase.DEFESA_RECUO -> Pair(lado * 0.35f, 0.65f)
-            Fase.PUMP_FAKE -> Pair(lado * 0.25f, -0.3f)
-            Fase.STEP_BACK -> Pair(lado * 0.45f, 0.85f)
-            Fase.SCREEN -> Pair(lado * 0.6f, -0.7f)
-            Fase.REBOTE -> Pair(-lado * 0.3f, -0.9f)
-            Fase.CLOSEOUT -> Pair(lado * 0.85f, -0.5f)
+    private fun direcaoAtaque(e: EstadoJogo): Botoes.Movimento? {
+        // Sem icone-bola percebido nao sei onde a posse esta: parado.
+        if (e.iconeBolaX < 0f) { ultimoAlvo = "PARADO_SEM_ALVO"; return null }
+        // Cesta tem que estar acima de mim; na altura dela ou acima, parar -
+        // nunca correr pra tras da quadra atras de referencia fixa.
+        if (e.euY <= CESTA_Y + 0.06f) {
+            ultimoAlvo = "CESTA_NA_ALTURA_PARADO"; return null
         }
-        // DEFESA COM ALVO MARCADO: movimento em direcao ao circulo de
-        // marcacao, parando a distancia de contest (nem colado, nem longe),
-        // entre o alvo e a cesta (cesta ~topo). Sem alvo visto, fases acima.
-        if (e.atacando == false && e.euX >= 0f && e.oponenteX >= 0f) {
-            val vx = e.oponenteX - e.euX; val vy = e.oponenteY - e.euY
-            val dist = kotlin.math.hypot(vx, vy)
-            if (dist > 0.001f) {
-                val intensidade = when {
-                    dist > 0.22f -> 1.0f        // longe: corre pro alvo
-                    dist > 0.12f -> 0.65f       // aproxima sob controle
-                    dist > 0.07f -> 0.30f       // distancia de contest: desliza
-                    else -> -0.35f              // colado demais: micro-recuo
-                }
-                // vies leve pra ficar entre alvo e cesta (pra cima da tela)
-                var mx = vx / dist * intensidade
-                var my = vy / dist * intensidade - 0.12f
-                val n = kotlin.math.hypot(mx, my)
-                if (n > 1f) { mx /= n; my /= n }
-                return Botoes.Movimento(mx, my)
-            }
+        val vx = CESTA_X - e.euX
+        val vy = CESTA_Y - e.euY
+        val dist = hypot(vx, vy)
+        val distParar = if (e.euComBola) DIST_CESTA_COM_BOLA else DIST_CESTA_SEM_BOLA
+        if (dist <= distParar) {
+            ultimoAlvo = "CESTA_PERTO_PARADO"; return null
         }
-        // Rotacao leve do angulo base: cada fase sai num angulo diferente.
-        val c = cos(anguloBase).toFloat(); val s = sin(anguloBase).toFloat()
-        var rx = dx * c - dy * s
-        var ry = dx * s + dy * c
-        val norma = kotlin.math.sqrt(rx * rx + ry * ry)
-        if (norma > 1f) { rx /= norma; ry /= norma }
-        if (norma < 0.25f) { rx *= 1.6f; ry *= 1.6f } // nunca quase parado
-        return Botoes.Movimento(rx, ry)
+        ultimoAlvo = if (e.euComBola) "CESTA_COM_BOLA" else "CESTA_SEM_BOLA"
+        val intensidade = when {
+            dist > 0.30f -> 1.0f
+            dist > 0.18f -> 0.75f
+            else -> 0.5f
+        }
+        return Botoes.Movimento(vx / dist * intensidade, vy / dist * intensidade)
     }
 }
 

@@ -57,15 +57,7 @@ class BotService : Service() {
     private var largura = 2400
     private var altura = 1080
     private var ultimoToque = 0L
-    private var ultimoFlipDirecao = 0L
-    private var proximoFlipMs = 600L      // varia a cada troca de lado
     private var proximoCooldownMs = 900L  // varia a cada combo
-    private var ultimoDefesaSegurado = 0L
-    private var defesaParaDireita = true // alterna o deslize lateral na defesa
-    // Ultima direcao de movimento: mantida mesmo sem quadro novo ou em erro
-    // de leitura - o personagem nunca fica parado (punicao por inatividade).
-    @Volatile private var ultimoMovDx = 0.6f
-    @Volatile private var ultimoMovDy = 0f
     private var ultimaVerificacaoTela = 0L
     private var botaoModo: Button? = null
     private val ultimoDisparoPorAcao = mutableMapOf<Acao, Long>()
@@ -271,39 +263,25 @@ class BotService : Service() {
                         " gesto ${ToqueService.estadoGesto()}"
                     handler.post { textoDecisao?.text =
                         "TREINO ${modo.name} $ctx | $hab: ${decisao.acao}" +
-                        " fase ${Comportamento.nomeFase()}\n" +
+                        " alvo ${Comportamento.nomeFase()}\n" +
                         "${PortaoPartida.descricao(estado)}\n" +
                         "${estado.resumoEntidades()}\n${decisao.motivo}\n$diag" }
 
                     val agora = System.currentTimeMillis()
                     val toques = ToqueService.instancia
-                    // Deslize lateral alterna em intervalo variado (450-900ms),
-                    // nao num relogio mecanico - ritmo de player real.
-                    if ((decisao.acao == Acao.DEFENDER_POSICAO ||
-                            decisao.acao == Acao.AGUARDAR_LEITURA ||
-                            decisao.acao == Acao.CONCENTRADO_3) &&
-                        agora - ultimoFlipDirecao > proximoFlipMs) {
-                        ultimoFlipDirecao = agora
-                        proximoFlipMs = kotlin.random.Random.nextLong(450L, 901L)
-                        defesaParaDireita = !defesaParaDireita
-                    }
-                    // Movimento QUASE CONSTANTE (v3): dedo segurado no joystick
-                    // sem soltar entre ciclos (continueStroke no ToqueService).
-                    // Aqui so atualizamos a direcao a cada ciclo, em TODA acao,
-                    // inclusive esperando leitura. Nunca parado: o jogo pune
-                    // inatividade/queda. Raio ~9% da largura da tela.
-                    // Movimento tipo player real: maquina de fases (sondar,
-                    // hesitar, fintar, atacar diagonal, resetar, espacar,
-                    // cortar, deslizar) - NAO so pra frente.
-                    val mov = Comportamento.direcao(estado, agora)
-                    ultimoMovDx = mov.dx; ultimoMovDy = mov.dy
-                    RelatorioSessao.quadro(modo, estado, decisao, podeClicar, mov.dx, mov.dy)
+                    // Movimento AUTOMATICO so em direcao a alvo percebido
+                    // neste quadro (Comportamento.direcao retorna null sem
+                    // alvo). Sem alvo/portao fechado = joystick SOLTO,
+                    // parado - nunca fase aleatoria, nunca pra tras.
+                    // ASSISTIDO: joystick e 100% do Fixa, bot nao toca.
+                    val mov = if (modo == ModoBot.AUTOMATICO)
+                        Comportamento.direcao(estado) else null
+                    RelatorioSessao.quadro(modo, estado, decisao, podeClicar,
+                        mov?.dx ?: 0f, mov?.dy ?: 0f)
                     val raio = minOf(largura, altura) * 0.13f
-                    if (modo == ModoBot.AUTOMATICO && PortaoPartida.podeMover()) {
-                        toques?.manterJoystick(ultimoMovDx * raio, ultimoMovDy * raio, largura, altura)
+                    if (modo == ModoBot.AUTOMATICO && podeClicar && mov != null) {
+                        toques?.manterJoystick(mov.dx * raio, mov.dy * raio, largura, altura)
                     } else {
-                        // ASSISTIDO: quem move e o Fixa. Portao fechado
-                        // (menu/sem HUD): joystick SOLTO, zero arrasto.
                         toques?.soltarJoystick()
                     }
 
@@ -321,20 +299,11 @@ class BotService : Service() {
                         Acao.REBOTE -> Limiares.COOLDOWN_REBOTE_MS
                         else -> proximoCooldownMs
                     }
-                    // BOTAO DEFESA (pesquisa: SEGURAR mantem na frente do
-                    // ball handler e aumenta contest; nao e 100% - relato
-                    // Fixa). Segura ~650ms repetido enquanto defende com
-                    // alvo marcado visto; no assistido tambem (ele move).
-                    if (podeClicar && estado.atacando == false && estado.oponenteX >= 0f &&
-                        agora - ultimoDefesaSegurado > 900L && toques != null &&
-                        decisao.acao != Acao.NEGACAO_ABSOLUTA && decisao.acao != Acao.ROUBADA) {
-                        ultimoDefesaSegurado = agora
-                        val (dxp, dyp) = Botoes.SLOT_3.px(largura, altura)
-                        if (modo == ModoBot.AUTOMATICO) toques.pausarJoystickParaBotao()
-                        toques.tocar(dxp, dyp, 650L)
-                        if (ativo && modo == ModoBot.AUTOMATICO) toques.manterJoystick(
-                            ultimoMovDx * raio, ultimoMovDy * raio, largura, altura)
-                    }
+                    // SEM botao Defesa segurado em nenhum modo: no
+                    // assistido ele brigava com o joystick do Fixa e
+                    // travava o boneco; no automatico ocupava o canal de
+                    // gestos (1 gesto por vez) e matava joystick/toques.
+                    // Defesa = posicionar no alvo + toco/roubada na janela.
                     val desdeUltimoDesta = agora - (ultimoDisparoPorAcao[decisao.acao] ?: 0L)
                     // Clique SO com portao aberto e HUD confiante neste
                     // quadro. Fora de partida: nada, nunca.
@@ -357,9 +326,19 @@ class BotService : Service() {
                             val latenciaMs = System.currentTimeMillis() - inicioQuadroMs
                             for ((i, par) in seq.withIndex()) {
                                 val (ponto, espera) = par
+                                // ASSISTIDO defendendo: nunca tocar o slot
+                                // do botao Defesa (SLOT_3), nem segurado
+                                // nem curto - quem defende e o Fixa.
+                                if (modo == ModoBot.ASSISTIDO &&
+                                    estado.atacando == false && ponto == Botoes.SLOT_3) continue
                                 val (x, y) = ponto.px(largura, altura)
+                                if (modo == ModoBot.ASSISTIDO) {
+                                    // So toque curto, fora da area do joystick.
+                                    if (!toques.tocarCurtoAssistido(x, y, largura)) continue
+                                } else {
+                                    toques.tocar(x, y)
+                                }
                                 coordsAcao.add(x to y)
-                                toques.tocar(x, y)
                                 if (i < seq.size - 1) {
                                     val esperaRapida = (espera * 0.5 *
                                         kotlin.random.Random.nextDouble(0.85, 1.15)).toLong()
@@ -368,9 +347,10 @@ class BotService : Service() {
                                 if (!ativo) break
                             }
                             RelatorioSessao.acaoDisparada(modo, decisao.acao, decisao.motivo, coordsAcao, latenciaMs)
-                            // ...e volta pro joystick na hora, se mexendo.
-                            if (ativo && modo == ModoBot.AUTOMATICO) toques.manterJoystick(
-                                ultimoMovDx * raio, ultimoMovDy * raio, largura, altura)
+                            // ...e volta pro joystick so se havia alvo
+                            // percebido neste quadro (mov != null).
+                            if (ativo && modo == ModoBot.AUTOMATICO && mov != null)
+                                toques.manterJoystick(mov.dx * raio, mov.dy * raio, largura, altura)
                         }
                     }
                     } finally {
@@ -459,7 +439,10 @@ class BotService : Service() {
                         .putString("modo", modo.name).apply()
                 } catch (_: Throwable) {}
                 if (modo == ModoBot.ASSISTIDO) {
-                    try { ToqueService.instancia?.soltarJoystick() } catch (_: Throwable) {}
+                    // Solta qualquer gesto em andamento na hora: assistido
+                    // nao herda joystick/botao segurado do automatico.
+                    try { ToqueService.instancia?.cancelarGestos() } catch (_: Throwable) {}
+                    ConfirmacaoOponente.reiniciar()
                 }
             }
         }
@@ -544,7 +527,7 @@ class BotService : Service() {
             RelatorioSessao.persistirAoParar(this)
         }
         ativo = false; rodando = false
-        try { ToqueService.instancia?.soltarJoystick() } catch (_: Throwable) {}
+        try { ToqueService.instancia?.cancelarGestos() } catch (_: Throwable) {}
         try {
             val ov = overlay
             if (ov != null && ov.parent != null) janela?.removeView(ov)

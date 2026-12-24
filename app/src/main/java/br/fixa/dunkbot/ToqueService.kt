@@ -7,9 +7,6 @@ import android.graphics.Path
 import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
-import kotlin.math.cos
-import kotlin.math.sin
-import kotlin.math.sqrt
 import kotlin.random.Random
 
 /**
@@ -52,7 +49,6 @@ class ToqueService : AccessibilityService() {
     private var centroY = 0f
     private var posX = 0f             // fim do ultimo segmento despachado
     private var posY = 0f
-    private var wiggleParaUmLado = true
 
     override fun onServiceConnected() {
         // v7: instancia primeiro e NENHUMA mutacao de serviceInfo. O XML ja
@@ -93,11 +89,46 @@ class ToqueService : AccessibilityService() {
     }
 
     /**
+     * ASSISTIDO (regra dura): SO toque curto de habilidade. Nunca segura
+     * botao (o Defesa segurado de 650ms a cada 900ms brigava com o joystick
+     * do Fixa, travava o boneco e ocupava o canal de gestos, matando os
+     * toques de arremesso/toco), nunca toca a area do joystick (metade
+     * esquerda da tela e do Fixa). Retorna false se recusou o toque.
+     */
+    fun tocarCurtoAssistido(x: Float, y: Float, largura: Int): Boolean {
+        if (BotService.modo != ModoBot.ASSISTIDO) return false
+        if (x < largura * 0.43f) return false // area do joystick: intocavel
+        tocar(x, y, 60L)
+        return true
+    }
+
+    /**
+     * Solta QUALQUER gesto em andamento e impede encadeamento novo.
+     * Chamado ao trocar pra ASSISTIDO e ao parar: o segmento atual do
+     * joystick (max. ~300ms) termina em soltura, sem proximo segmento.
+     */
+    fun cancelarGestos() {
+        try {
+            synchronized(trava) {
+                alvoX = null; alvoY = null; pausado = true; querSoltar = true
+                if (!segmentoEmAndamento) { strokeAtual = null; soltando = false }
+            }
+        } catch (_: Throwable) {}
+    }
+
+    /**
      * Mantem o dedo segurado no joystick, deslocado (dx, dy) do centro.
      * Chamado a cada ciclo de decisao (~8x/s): se ja esta segurando, so
      * atualiza a direcao do proximo segmento, sem levantar o dedo.
      */
     fun manterJoystick(dx: Float, dy: Float, largura: Int, altura: Int) {
+      // ASSISTIDO: movimento e 100% do Fixa. Trava na origem, mesmo se
+      // algum chamador errar: no assistido o bot NUNCA toca o joystick.
+      // Direcao ~zero tambem e parado: solta em vez de segurar no centro.
+      if (BotService.modo != ModoBot.AUTOMATICO ||
+          (kotlin.math.abs(dx) < 2f && kotlin.math.abs(dy) < 2f)) {
+          cancelarGestos(); return
+      }
       try {
         synchronized(trava) {
             val (cx, cy) = Botoes.JOYSTICK.px(largura, altura)
@@ -165,46 +196,15 @@ class ToqueService : AccessibilityService() {
         val atual = strokeAtual ?: return
         val ax = alvoX ?: return
         val ay = alvoY ?: return
-        // Variacao humana (pedido do Fixa): nada de empurrao robotico igual
-        // sempre. A cada segmento a direcao gira um pouco, a intensidade
-        // muda, o ritmo muda, e de vez em quando vem uma finta lateral ou
-        // uma hesitacao breve - mas o dedo NUNCA para nem levanta.
-        var ox = ax - centroX; var oy = ay - centroY
-        val norma = sqrt(ox * ox + oy * oy)
-        var px = 1f; var py = 0f
-        if (norma >= 1f) { px = -oy / norma; py = ox / norma }
-
-        // Giro leve de direcao (+-7 graus) e intensidade variando: player
-        // real nao segura o joystick num angulo matematicamente fixo.
-        val giro = Random.nextDouble(-0.12, 0.12)
-        val cosG = cos(giro).toFloat(); val sinG = sin(giro).toFloat()
-        val rx = ox * cosG - oy * sinG
-        val ry = ox * sinG + oy * cosG
-        ox = rx; oy = ry
-        var intensidade = Random.nextDouble(0.82, 1.0).toFloat()
-        var lateralExtra = 0f
-        when (Random.nextInt(100)) {
-            // Hesitacao breve (~10%): alivia o joystick, mas nao solta nem
-            // para - personagem desacelera um instante, igual gente.
-            in 0..9 -> intensidade = Random.nextDouble(0.45, 0.65).toFloat()
-            // Finta curta (~8%): desvio lateral rapido, volta no proximo
-            // segmento (vai-e-volta de quem esta lendo o defensor).
-            in 10..17 -> lateralExtra =
-                (if (Random.nextBoolean()) 1f else -1f) *
-                    Random.nextDouble(40.0, 70.0).toFloat()
-            // Arrancada (~7%): empurrao mais forte que o normal.
-            in 18..24 -> intensidade = Random.nextDouble(1.0, 1.12).toFloat()
-        }
-
-        // Micro-correcao perpendicular alternando, amplitude variando.
-        val sinal = (if (wiggleParaUmLado) 1f else -1f) *
-            Random.nextDouble(8.0, 22.0).toFloat()
-        wiggleParaUmLado = !wiggleParaUmLado
-
-        val destinoX = centroX + ox * intensidade + px * (sinal + lateralExtra)
-        val destinoY = centroY + oy * intensidade + py * (sinal + lateralExtra)
-        // Ritmo humano: segmento de 180 a 340ms, nunca igualzinho.
-        val duracao = Random.nextLong(180L, 341L)
+        // Direcao EXATA pro alvo percebido (regra dura): nada de finta,
+        // hesitacao, giro ou desvio lateral sorteado - era isso que fazia
+        // o automatico correr aleatorio/pra tras. So a intensidade varia
+        // um pouco (0,92-1,0) ao longo da MESMA direcao do alvo.
+        val ox = ax - centroX; val oy = ay - centroY
+        val intensidade = Random.nextDouble(0.92, 1.0).toFloat()
+        val destinoX = centroX + ox * intensidade
+        val destinoY = centroY + oy * intensidade
+        val duracao = Random.nextLong(180L, 301L)
         // continueStroke exige o caminho comecando onde o segmento anterior
         // terminou (posX, posY) - e isso que mantem o dedo sem levantar.
         val caminho = Path().apply { moveTo(posX, posY); lineTo(destinoX, destinoY) }

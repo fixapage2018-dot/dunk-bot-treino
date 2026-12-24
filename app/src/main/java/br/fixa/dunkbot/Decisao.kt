@@ -26,6 +26,10 @@ data class EstadoJogo(
     // Meu anel: azul atacando, vermelho defendendo (cor vira com o lado).
     // Honesto: centroide de cor, nao separa os 6 jogadores.
     val euX: Float = -1f, val euY: Float = -1f,
+    // Meu anel foi VISTO neste quadro (false = posicao segurada por
+    // continuidade da leitura). Movimento e toco/roubada so com true:
+    // agir sobre posicao velha era correr/pular atras de fantasma.
+    val euNesteQuadro: Boolean = false,
     val oponenteX: Float = -1f, val oponenteY: Float = -1f,
     val bolaX: Float = -1f, val bolaY: Float = -1f,
     val oponentePerto: Boolean = false,     // centroide do anel oposto perto do meu
@@ -74,16 +78,43 @@ enum class Acao {
 data class Decisao(val acao: Acao, val motivo: String)
 
 /**
- * Toco/roubada exigem oponente perto CONSISTENTE (relatorio 23/12:
- * 1 deteccao virava toco/roubada no nada, provavel falso positivo).
+ * Toco/roubada SO com alvo perto CONFIRMADO (regra dura, relatorio
+ * 2026-12-23 20:41: toco no vento sem ninguem perto). Exige, ao mesmo tempo:
+ *  - meu anel visto NESTE quadro e circulo de marcacao percebido;
+ *  - distancia REAL pequena entre meu anel e o alvo (<= [DIST_MAX],
+ *    bem menor que o "perto" generico de 0,20 da leitura);
+ *  - isso em [QUADROS] quadros seguidos, com o alvo sem saltar de lugar
+ *    (salto grande = outro falso positivo, recomeca a contagem).
+ * Sem ninguem perto confirmado: nunca toco, nunca roubada.
  */
 object ConfirmacaoOponente {
+    const val QUADROS = 3
+    const val DIST_MAX = 0.15f
+    private const val SALTO_MAX = 0.12f
+
     private var seguidos = 0
+    private var ultimoX = -1f
+    private var ultimoY = -1f
+
+    /** Distancia real meu anel -> alvo neste quadro (-1 = nao da pra medir). */
+    fun distancia(e: EstadoJogo): Float =
+        if (e.euX < 0f || e.oponenteX < 0f) -1f
+        else kotlin.math.hypot(e.oponenteX - e.euX, e.oponenteY - e.euY)
+
     fun atualizar(e: EstadoJogo): Boolean {
-        seguidos = if (e.oponentePerto && e.oponenteX >= 0f) seguidos + 1 else 0
-        return seguidos >= 3
+        val dist = distancia(e)
+        val pertoDeVerdade = e.euNesteQuadro && dist in 0f..DIST_MAX
+        if (!pertoDeVerdade) {
+            seguidos = 0; ultimoX = -1f; ultimoY = -1f
+            return false
+        }
+        val saltou = ultimoX >= 0f &&
+            kotlin.math.hypot(e.oponenteX - ultimoX, e.oponenteY - ultimoY) > SALTO_MAX
+        seguidos = if (saltou) 1 else seguidos + 1
+        ultimoX = e.oponenteX; ultimoY = e.oponenteY
+        return seguidos >= QUADROS
     }
-    fun reiniciar() { seguidos = 0 }
+    fun reiniciar() { seguidos = 0; ultimoX = -1f; ultimoY = -1f }
 }
 
 /** Regras do playbook do LeBron base (build fisica). Somente treino contra bot. */
@@ -103,7 +134,7 @@ object MotorDecisao {
                 // Toco SO com oponente perto de verdade + bola subindo.
                 // (Antes: toco no ar sem inimigo - autoclicker, relato Fixa.)
                 opConfirmado && (e.atacanteAnimandoArremesso || e.bolaSubindo) ->
-                    Decisao(Acao.NEGACAO_ABSOLUTA, "oponente perto + bola subindo: toco")
+                    Decisao(Acao.NEGACAO_ABSOLUTA, "alvo perto confirmado (dist %.2f) + bola subindo: toco".format(ConfirmacaoOponente.distancia(e)))
                 opConfirmado -> Repertorio.defesa(e)
                 // Rebote: bola subindo (arremesso no ar) sem oponente colado
                 // = disputar o rebote embaixo do garrafao (relato Fixa: parado
@@ -147,7 +178,7 @@ object MotorAssistido {
             val opConfirmado = ConfirmacaoOponente.atualizar(e)
             return when {
                 opConfirmado && (e.bolaSubindo || e.atacanteAnimandoArremesso) ->
-                    Decisao(Acao.NEGACAO_ABSOLUTA, "assistido: oponente perto + bola subindo, toco")
+                    Decisao(Acao.NEGACAO_ABSOLUTA, "assistido: alvo perto confirmado (dist %.2f) + bola subindo, toco".format(ConfirmacaoOponente.distancia(e)))
                 opConfirmado -> Repertorio.defesa(e)
                 e.bolaSubindo -> Decisao(Acao.REBOTE, "assistido: bola no ar, rebote")
                 else -> Decisao(Acao.AGUARDAR_LEITURA, "assistido: defendendo com voce, esperando janela")

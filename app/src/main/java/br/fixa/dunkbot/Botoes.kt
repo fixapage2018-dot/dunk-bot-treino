@@ -25,53 +25,12 @@ object Botoes {
     val PASSE_2 = Ponto(743, 845)
 
     /**
-     * Movimento de joystick por acao (v3): direcao normalizada (dx, dy em -1..1,
-     * dy negativo = empurrar pra cima da tela), mantida com o dedo segurado
-     * sem soltar (continueStroke) e variacao humana no ToqueService.
-     * Direcao simples e honesta: nos quadros de treino a cesta fica no topo da tela
-     * (488,170) e o jogador abaixo dela, entao infiltrar = empurrar pra cima.
-     * Nao e leitura perfeita de posicao: e o empurrao certo pro playbook, a calibrar
-     * ao vivo (lado de ataque pode inverter a direcao em alguns modos).
+     * Direcao de joystick (dx, dy em -1..1, dy negativo = pra cima da tela).
+     * Quem calcula e o Comportamento, sempre em direcao a alvo percebido;
+     * sem alvo nao ha movimento. (A antiga tabela de direcao por acao, com
+     * recuo/deslize sorteado, foi removida: era correr sem percepcao.)
      */
     data class Movimento(val dx: Float, val dy: Float)
-
-    fun movimento(acao: Acao, defesaParaDireita: Boolean): Movimento? = when (acao) {
-        // Carga do Tanque precisa de embalo: empurrao forte na direcao da cesta.
-        Acao.INFILTRAR_CARGA_ENTERRADA -> Movimento(0f, -1f)
-        // Passada do Rei e side-step: passo lateral enquanto toca a habilidade.
-        Acao.PASSADA_DO_REI -> Movimento(0.9f, -0.2f)
-        // Fadeaway: recuar criando espaco antes do arremesso.
-        Acao.FADEAWAY -> Movimento(0f, 0.8f)
-        // Passe: um passo curto pra frente pra nao passar parado/marcado.
-        Acao.PASSAR_LIVRE -> Movimento(0f, -0.5f)
-        // Sem bola: afastar pro perimetro, abrindo a linha de 3.
-        Acao.ESPACAR_SEM_BOLA -> Movimento(-0.6f, 0.8f)
-        // Defesa: deslize lateral curto, alternando o lado pra nao derivar pra fora.
-        Acao.DEFENDER_POSICAO ->
-            Movimento(if (defesaParaDireita) 0.7f else -0.7f, 0.1f)
-        // Toco: passo curto em direcao a cesta antes de pular.
-        Acao.NEGACAO_ABSOLUTA -> Movimento(0f, -0.6f)
-        Acao.ROUBADA -> Movimento(0f, -0.4f)
-        Acao.GIRO_TANQUE -> Movimento(0.6f, -0.6f)
-        Acao.CARGA_GIRO_ENTERRADA -> Movimento(-0.55f, -0.85f)
-        Acao.GIRAR_SALTAR_TRAS -> Movimento(0.5f, 0.75f)
-        Acao.COM_UMA_MAO -> Movimento(0.35f, -0.95f)
-        Acao.ENTERRADA_TANQUE -> Movimento(-0.3f, -0.95f)
-        Acao.CORTAR_SEM_BOLA -> Movimento(-0.55f, -0.85f)
-        Acao.PUMP_FAKE -> Movimento(0.25f, -0.3f)
-        Acao.STEP_BACK -> Movimento(0.45f, 0.85f)
-        Acao.PULL_UP -> Movimento(0.2f, -0.6f)
-        Acao.SCREEN_SEM_BOLA -> Movimento(0.6f, -0.7f)
-        Acao.REBOTE -> Movimento(-0.3f, -0.9f)
-        Acao.CONTEST_DEFESA -> Movimento(0f, -0.7f)
-        Acao.DASH_RECUPERACAO -> Movimento(0.85f, -0.5f)
-        // Concentrado 3: micro-ajuste pra ficar aberto, nunca estatua.
-        Acao.CONCENTRADO_3 -> Movimento(if (defesaParaDireita) 0.5f else -0.5f, 0.3f)
-        // Esperando leitura: vai-e-volta curto. NUNCA parado - o jogo pune
-        // inatividade/queda, atacando ou defendendo.
-        Acao.AGUARDAR_LEITURA ->
-            Movimento(if (defesaParaDireita) 0.6f else -0.6f, 0f)
-    }
 
     /** Sequencia de toques (slot, esperaMsDepois) para executar cada acao. */
     fun sequencia(acao: Acao): List<Pair<Ponto, Long>> = when (acao) {

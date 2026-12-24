@@ -143,7 +143,8 @@ object LeitorTela {
         val azulX: Float = -1f, val azulY: Float = -1f,
         val vermelhoX: Float = -1f, val vermelhoY: Float = -1f,
         val bolaX: Float = -1f, val bolaY: Float = -1f,
-        val iconeBolaX: Float = -1f, val iconeBolaY: Float = -1f
+        val iconeBolaX: Float = -1f, val iconeBolaY: Float = -1f,
+        val euNesteQuadro: Boolean = false
     ) { val melhorScore get() = maxOf(scoreHab, scoreCtx) }
 
     // Centroide anterior da bola laranja (quadro paisagem normalizado).
@@ -166,7 +167,8 @@ object LeitorTela {
         val azulX: Float, val azulY: Float,
         val vermelhoX: Float, val vermelhoY: Float,
         val bolaX: Float, val bolaY: Float,
-        val iconeBolaX: Float, val iconeBolaY: Float
+        val iconeBolaX: Float, val iconeBolaY: Float,
+        val euNesteQuadro: Boolean
     )
 
     // Componentes por cor+formato (prova offline no video do Fixa):
@@ -308,7 +310,8 @@ object LeitorTela {
             eu?.get(0) ?: -1f, eu?.get(1) ?: -1f,
             op?.get(0) ?: -1f, op?.get(1) ?: -1f,
             bola?.get(0) ?: -1f, bolaY,
-            icone?.get(0) ?: -1f, icone?.get(1) ?: -1f)
+            icone?.get(0) ?: -1f, icone?.get(1) ?: -1f,
+            melhor != null)
     }
 
     private fun lerCru(b: Bitmap): LeituraCrua {
@@ -339,7 +342,8 @@ object LeitorTela {
             azulX = s.azulX, azulY = s.azulY,
             vermelhoX = s.vermelhoX, vermelhoY = s.vermelhoY,
             bolaX = s.bolaX, bolaY = s.bolaY,
-            iconeBolaX = s.iconeBolaX, iconeBolaY = s.iconeBolaY
+            iconeBolaX = s.iconeBolaX, iconeBolaY = s.iconeBolaY,
+            euNesteQuadro = s.euNesteQuadro
         )
     }
 
@@ -415,7 +419,8 @@ object LeitorTela {
             // Oponente perto de verdade (centroides) manda; sinal antigo
             // de contagem so como reserva quando nao viu os dois aneis.
             anelPerto = oponentePerto,
-            euX = euX, euY = euY, oponenteX = opX, oponenteY = opY,
+            euX = euX, euY = euY, euNesteQuadro = atacando != null && crua.euNesteQuadro,
+            oponenteX = opX, oponenteY = opY,
             bolaX = crua.bolaX, bolaY = crua.bolaY,
             oponentePerto = oponentePerto,
             bolaPertoDeMim = perto(euX, euY, crua.bolaX, crua.bolaY, 0.16f),
