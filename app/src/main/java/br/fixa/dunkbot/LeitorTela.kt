@@ -406,15 +406,50 @@ object LeitorTela {
                 junto[4] = tot
             }
         }
+        // Sinal do Fixa (prova analise/oponente-escuro): oponente de
+        // preto/cinza escuro, aliado colorido. Avulso nao separa (piso
+        // preto da caveira funde, cenario gera FP), mas acima do circulo
+        // de marcacao confirma: 67/75 candidatos com fracao escura >0,18
+        // e os FP conhecidos (chevron/botao) com ~0,01. Veto no
+        // quase-zero + bonus na escolha entre circulos.
+        fun corpoEscuroAcima(cx: Float, cy: Float): Float {
+            val altPx = (45f + (cy * 540f - 175f) * 0.22f).coerceIn(35f, 120f)
+            val largPx = altPx * 0.55f
+            val x0 = ((cx * 1200f - largPx / 2) * w / 1200f).toInt()
+            val x1 = ((cx * 1200f + largPx / 2) * w / 1200f).toInt()
+            val y1 = ((cy * 540f - 4f) * h / 540f).toInt()
+            val y0 = ((cy * 540f - altPx) * h / 540f).toInt()
+            var escuros = 0; var total = 0
+            var y = y0.coerceAtLeast(0)
+            while (y < y1.coerceAtMost(h)) {
+                var x = x0.coerceAtLeast(0)
+                while (x < x1.coerceAtMost(w)) {
+                    val c = pixels[y * w + x]
+                    val r = (c shr 16) and 0xFF
+                    val g = (c shr 8) and 0xFF
+                    val bl = c and 0xFF
+                    val mx = maxOf(r, g, bl); val mn = minOf(r, g, bl)
+                    if (mx < 95 && mx - mn < 42) escuros++
+                    total++; x += 3
+                }
+                y += 3
+            }
+            return if (total == 0) 0f else escuros.toFloat() / total
+        }
+        val vermelhosComCorpo = vermelhos
+            .map { it to corpoEscuroAcima(it[0], it[1]) }
+            .filter { it.second >= 0.04f }
         val (alvoPx, alvoPy) = rastreadorAlvo.previsao()
         val opCand = if (eu == null) null else if (alvoPx >= 0f)
-            vermelhos.filter {
-                kotlin.math.hypot(it[0] - alvoPx, it[1] - alvoPy) <= 0.28f
+            vermelhosComCorpo.filter {
+                kotlin.math.hypot(it.first[0] - alvoPx, it.first[1] - alvoPy) <= 0.28f
             }.minByOrNull {
-                kotlin.math.hypot(it[0] - eu[0], it[1] - eu[1]) +
-                0.7f * kotlin.math.hypot(it[0] - alvoPx, it[1] - alvoPy) }
-        else vermelhos.minByOrNull {
-            kotlin.math.hypot(it[0] - eu[0], it[1] - eu[1]) }
+                kotlin.math.hypot(it.first[0] - eu[0], it.first[1] - eu[1]) +
+                0.7f * kotlin.math.hypot(it.first[0] - alvoPx, it.first[1] - alvoPy) -
+                0.12f * it.second }?.first
+        else vermelhosComCorpo.minByOrNull {
+            kotlin.math.hypot(it.first[0] - eu[0], it.first[1] - eu[1]) -
+            0.12f * it.second }?.first
         val (opTx, opTy, opVisto) = rastreadorAlvo.atualizar(opCand?.get(0), opCand?.get(1))
         val op: FloatArray? = if (opTx >= 0f) floatArrayOf(opTx, opTy) else null
         val bolas = componentes(COR_BOLA, gw, gh, null)
