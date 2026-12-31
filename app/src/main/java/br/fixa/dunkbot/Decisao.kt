@@ -48,7 +48,14 @@ data class EstadoJogo(
     // sequencia de ataque 14/14 quadros; nao marca oponente). -1 = nao vi.
     val iconeBolaX: Float = -1f, val iconeBolaY: Float = -1f,
     val euComBola: Boolean = false,        // icone colado acima do meu anel
-    val companheiroComBola: Boolean = false // icone visto longe de mim
+    val companheiroComBola: Boolean = false, // icone visto longe de mim
+    // Sinais de HUD pro portao (replay sessao 31/12, 65 quadros):
+    // placarBranco = fracao de branco no canto sup. esquerdo (placar);
+    // em partida fica em faixa estreita (digitos), fora e ~0 ou tela
+    // branca/cartas (>=0,42). direitaBranco = fracao de branco na faixa
+    // dos botoes a direita; menu/cartas e claro, partida nao.
+    val placarBranco: Float = 0f,
+    val direitaBranco: Float = 0f
 ) {
     /** O que o bot enxerga, pro overlay: eu/oponente/bola ou nao viu. */
     fun resumoEntidades(): String {
@@ -209,72 +216,97 @@ object MotorAssistido {
 }
 
 /**
- * PORTAO DE ESTADO (cerebro minimo de tela): o bot SO clica/arrasta com
- * certeza de estar EM PARTIDA. Relato do Fixa: no menu/tela inicial ele
- * clicava loucamente em tudo, impedindo selecionar qualquer coisa - porque
- * leitura parcial agia mesmo assim. Isso acabou.
+ * PORTAO DE ESTADO (cerebro minimo de tela): o bot SO clica/arrasta/
+ * infere com certeza de estar EM PARTIDA. Sessao v30 (31/12): o portao
+ * antigo abria no menu (contexto >=0,35 valia 2 e sozinho abria; o
+ * template de contexto dispara em tela clara de menu/cartas - mediana
+ * 0,42 FORA de partida no replay) e gerou 7 acoes/9 toques pre-partida
+ * + 14 inferencias em menu. Replay offline nos 65 quadros salvos
+ * (analise/sessao-20261231-1224/replay-portao-v31.py): evidencia
+ * antiga >=2 em 22/23 quadros fora; evidencia FORTE nova 0/23 fora e
+ * 41/42 em partida; simulacao na sequencia: antigo podia agir 22/23
+ * fora, novo 0/23 fora e 39/42 dentro (perde a confirmacao inicial e
+ * 1 quadro so-medio).
  *
- * Abrir: [QUADROS_PARA_ABRIR] quadros consecutivos com HUD confiante
- * (rotulo de habilidade E contexto ataque/defesa acima dos limiares do
- * teste offline: 0.32/0.35, com uma folga cruzada pra um rotulo forte
- * compensar o outro um pouco abaixo - menu nao tem nenhum dos dois).
- * Fechar: [QUADROS_PARA_FECHAR] quadros consecutivos sem HUD confiante
- * (saiu da partida, carregamento, menu). Nos quadros fracos de tolerancia
- * (roda de habilidades aberta) o movimento continua mas NENHUM clique novo
- * sai; ao fechar, zero clique e zero joystick.
+ * Pontos de evidencia de HUD de partida (independentes, somados):
+ * placar na faixa (+3; tela branca/cartas -3), direita clara de
+ * menu/cartas (-3), habilidade, contexto (fraco: so +1), meu anel
+ * VISTO neste quadro, circulo de marcacao visto, icone-bola.
+ * FORTE >= 5, MEDIA >= 3 (intro na quadra sem HUD deu 4: media, nao
+ * forte - nao clica nem infere).
+ *
+ * Abrir: [QUADROS_PARA_ABRIR] quadros seguidos FORTE (sustentado,
+ * ~0,4s a 24fps). Fechar: [QUADROS_PARA_FECHAR] seguidos sem MEDIA.
+ * Clique e modelo: portao aberto E forte NESTE quadro. Joystick:
+ * aberto E media neste quadro. Fora disso: zero clique, zero
+ * joystick, zero inferencia - menu/loading/cartas/intro nao agem
+ * nem contaminam a estatistica do modelo.
  */
 object PortaoPartida {
-    const val QUADROS_PARA_ABRIR = 3
-    const val QUADROS_PARA_FECHAR = 6
+    const val QUADROS_PARA_ABRIR = 10
+    const val QUADROS_PARA_FECHAR = 12
+    const val PONTOS_FORTE = 5
+    const val PONTOS_MEDIA = 3
 
     var aberto = false
         private set
-    private var bonsSeguidos = 0
-    private var ruinsSeguidos = 0
+    private var fortesSeguidos = 0
+    private var fracosSeguidos = 0
 
-    fun reiniciar() { aberto = false; bonsSeguidos = 0; ruinsSeguidos = 0 }
+    fun reiniciar() { aberto = false; fortesSeguidos = 0; fracosSeguidos = 0 }
 
-    /**
-     * Prova de partida SEM depender do template de habilidade
-     * (relatorio 23/12: hab 0,10-0,19 na partida real, portao abriu so
-     * 16,7% e o automatico ficou parado). Evidencias independentes:
-     * contexto ataque/defesa (2), meu anel (1), icone-bola (1),
-     * habilidade (1). Menu nao tem nenhuma; partida tem >=2.
-     */
-    fun evidencias(e: EstadoJogo): Int {
-        var n = 0
-        if (e.scoreContexto >= 0.35f) n += 2 else if (e.scoreContexto >= 0.28f) n += 1
-        if (e.euX >= 0f) n += 1
-        if (e.iconeBolaX >= 0f) n += 1
-        if (e.scoreHabilidade >= 0.32f) n += 1
-        return n
+    /** Pontos de evidencia de partida neste quadro (ver replay 31/12). */
+    fun pontos(e: EstadoJogo): Int {
+        var p = 0
+        // Placar: digitos brancos em faixa estreita. Fora de partida o
+        // canto e escuro/colorido (~0) ou tela branca/cartas (>=0,42).
+        if (e.placarBranco in 0.09f..0.38f) p += 3
+        if (e.placarBranco > 0.45f) p -= 3
+        // Faixa dos botoes clara = menu/cartas (em partida <=0,15).
+        if (e.direitaBranco > 0.30f) p -= 3
+        p += when {
+            e.scoreHabilidade >= 0.32f -> 3
+            e.scoreHabilidade >= 0.25f -> 2
+            else -> 0
+        }
+        // Contexto sozinho NAO prova nada (dispara em menu): vale 1.
+        if (e.scoreContexto >= 0.35f) p += 1
+        // Anel/marcacao VISTOS neste quadro (rastreado nao conta: no
+        // menu o anel falso do personagem segurava o portao aberto).
+        if (e.euNesteQuadro) p += 1
+        if (e.oponenteNesteQuadro) p += 2
+        if (e.iconeBolaX >= 0f) p += 1
+        return p
     }
-    fun hudConfiante(e: EstadoJogo): Boolean = evidencias(e) >= 2
+    fun forte(e: EstadoJogo): Boolean = pontos(e) >= PONTOS_FORTE
+    fun media(e: EstadoJogo): Boolean = pontos(e) >= PONTOS_MEDIA
 
     /**
-     * Atualiza o portao com o quadro e diz se pode AGIR (clicar/arrastar).
-     * Retorna tambem o estado pro overlay via [descricao].
+     * Atualiza o portao com o quadro e diz se pode CLICAR (e inferir/
+     * salvar quadro): aberto E evidencia forte neste quadro.
      */
     fun atualizar(e: EstadoJogo): Boolean {
-        if (hudConfiante(e)) {
-            bonsSeguidos++; ruinsSeguidos = 0
-            if (!aberto && bonsSeguidos >= QUADROS_PARA_ABRIR) aberto = true
-        } else {
-            ruinsSeguidos++; bonsSeguidos = 0
-            if (aberto && ruinsSeguidos >= QUADROS_PARA_FECHAR) aberto = false
-        }
-        // Clique so com portao aberto E HUD confiante NESTE quadro.
-        // Movimento: portao aberto tolera ate 2 quadros fracos (roda aberta).
-        return aberto && evidencias(e) >= 1
+        val p = pontos(e)
+        if (p >= PONTOS_FORTE) fortesSeguidos++ else fortesSeguidos = 0
+        if (p >= PONTOS_MEDIA) fracosSeguidos = 0 else fracosSeguidos++
+        if (!aberto && fortesSeguidos >= QUADROS_PARA_ABRIR) aberto = true
+        if (aberto && fracosSeguidos >= QUADROS_PARA_FECHAR) aberto = false
+        return aberto && p >= PONTOS_FORTE
     }
 
-    /** Pode manter o joystick? So com portao aberto (partida confirmada). */
-    fun podeMover(): Boolean = aberto
+    /** Pode manter o joystick? Aberto E evidencia media neste quadro. */
+    fun podeMover(e: EstadoJogo): Boolean = aberto && media(e)
 
-    fun descricao(e: EstadoJogo): String = when {
-        aberto && hudConfiante(e) -> "EM PARTIDA (HUD confirmado)"
-        aberto -> "partida? HUD sumiu $ruinsSeguidos/$QUADROS_PARA_FECHAR - sem cliques"
-        bonsSeguidos > 0 -> "confirmando partida $bonsSeguidos/$QUADROS_PARA_ABRIR - sem cliques ainda"
-        else -> "aguardando partida (menu detectado/sem HUD) - zero cliques"
+    fun descricao(e: EstadoJogo): String {
+        val p = pontos(e)
+        return when {
+            aberto && p >= PONTOS_FORTE -> "EM PARTIDA (HUD forte, $p pts)"
+            aberto && p >= PONTOS_MEDIA ->
+                "partida? HUD medio ($p pts) - so joystick, sem clique/modelo"
+            aberto -> "partida? HUD sumiu $fracosSeguidos/$QUADROS_PARA_FECHAR ($p pts) - sem cliques"
+            fortesSeguidos > 0 ->
+                "confirmando partida $fortesSeguidos/$QUADROS_PARA_ABRIR ($p pts) - sem cliques ainda"
+            else -> "aguardando partida (menu/sem HUD forte, $p pts) - zero cliques"
+        }
     }
 }

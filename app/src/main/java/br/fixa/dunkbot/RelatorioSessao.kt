@@ -38,6 +38,7 @@ object RelatorioSessao {
     private var somaTotalMs = 0.0; private var piorTotalMs = 0f
     private var piorDeteccaoMs = 0f
     private var somaIntervaloMs = 0.0; private var intervalos = 0L
+    private var quadrosMedidos = 0L // denominador das medias de ms
     private val histTotal = LongArray(7) // <10,10-20,20-33,33-50,50-80,80-120,120+ ms
 
     // Contadores do resumo
@@ -57,6 +58,7 @@ object RelatorioSessao {
     private var toquesDisparados = 0L
     private var gestosOk = 0L
     private var gestosCancelados = 0L
+    private var gestosObsoletos = 0L // callback de gesto ja substituido
     private var gestosRecusados = 0L
     private var modoInicial = "-"
     @Volatile private var modoAtual: ModoBot = ModoBot.AUTOMATICO
@@ -88,13 +90,13 @@ object RelatorioSessao {
             ultimoLogQuadroMs = 0; ultimaAssinatura = 0
             somaCapturaMs = 0.0; somaDeteccaoMs = 0.0; somaTotalMs = 0.0
             piorTotalMs = 0f; piorDeteccaoMs = 0f
-            somaIntervaloMs = 0.0; intervalos = 0; histTotal.fill(0)
+            somaIntervaloMs = 0.0; intervalos = 0; quadrosMedidos = 0; histTotal.fill(0)
             quadros = 0; quadrosComAnel = 0; quadrosComOponente = 0
             quadrosComIconeBola = 0; quadrosPortaoAberto = 0
             quadrosAtaque = 0; quadrosDefesa = 0; quadrosSemLeitura = 0
             periodosSemQuadro = 0; msSemQuadro = 0; inicioSemQuadroMs = 0
             acoesPorTipo.clear(); decisoesPorTipo.clear()
-            toquesDisparados = 0; gestosOk = 0; gestosCancelados = 0; gestosRecusados = 0
+            toquesDisparados = 0; gestosOk = 0; gestosCancelados = 0; gestosRecusados = 0; gestosObsoletos = 0
             modoInicial = modo.name; modoAtual = modo; porModo.clear()
             temSessao = true
             linhas.appendLine("[00:00] SESSAO INICIADA modo=$modo")
@@ -154,7 +156,8 @@ object RelatorioSessao {
                 true -> st.ataque++; false -> st.defesa++; null -> st.semLeitura++
             }
             st.decisoes[decisao.acao.name] = (st.decisoes[decisao.acao.name] ?: 0) + 1
-            if (totalMs >= 0f) {
+            if (totalMs >= 0f && capturaMs >= 0f && deteccaoMs >= 0f) {
+                quadrosMedidos++
                 somaCapturaMs += capturaMs; somaDeteccaoMs += deteccaoMs
                 somaTotalMs += totalMs
                 if (totalMs > piorTotalMs) piorTotalMs = totalMs
@@ -184,21 +187,31 @@ object RelatorioSessao {
                 ultimoLogQuadroMs = agora; ultimaAssinatura = assinatura
                 fun pos(x: Float, y: Float) =
                     if (x < 0f) "nao-vi" else "(%.2f,%.2f)".format(x, y)
+                // BUG v30 corrigido: o .format() pegava so o ultimo
+                // pedaco da concatenacao - joystick saia "(%.2f,%.2f)"
+                // literal e capt/det recebiam movDx/movDy (ms negativos
+                // no log). Agora a linha inteira e formatada de uma vez
+                // e ms nunca sai negativo.
                 linhas.appendLine(
-                    "[${relogio(agora)}] modo=$modo ctx=$ctx " +
+                    ("[${relogio(agora)}] modo=$modo ctx=$ctx " +
                     "portao=${if (PortaoPartida.aberto) "ABERTO" else "fechado"} podeClicar=$podeClicar " +
-                    "hab=${estado.habilidadePrincipal ?: "-"} scores hab=%.2f ctx=%.2f ".format(
-                        estado.scoreHabilidade, estado.scoreContexto) +
+                    "portaoPontos=${PortaoPartida.pontos(estado)} placarBranco=%.2f direitaBranco=%.2f " +
+                    "hab=${estado.habilidadePrincipal ?: "-"} scores hab=%.2f ctx=%.2f " +
                     "eu=${pos(estado.euX, estado.euY)}${if (estado.euX >= 0f && !estado.euNesteQuadro) "~rastreado" else ""} " +
                     "oponente=${pos(estado.oponenteX, estado.oponenteY)}${if (estado.oponenteX >= 0f && !estado.oponenteNesteQuadro) "~rastreado" else ""}" +
                     (if (estado.oponentePerto) " PERTO" else "") +
                     " iconeBola=${pos(estado.iconeBolaX, estado.iconeBolaY)}" +
                     (if (estado.euComBola) " EU-COM-BOLA" else if (estado.companheiroComBola) " companheiro-com-bola" else "") +
                     " bolaSubindo=${estado.bolaSubindo} moral=${estado.moralPassada ?: -1} " +
-                    "decisao=${decisao.acao} motivo=\"${decisao.motivo}\" " +
+                    "decisao=${decisao.acao} motivo=\"${decisao.motivo.replace("%", "%%")}\" " +
                     "joystick=(%.2f,%.2f) alvo=${Comportamento.nomeFase()} gesto=${ToqueService.estadoGesto()} " +
-                    "ms capt=%.1f det=%.1f total=%.1f intervalo=%.1f"
-                        .format(movDx, movDy, capturaMs, deteccaoMs, totalMs, intervaloMs))
+                    "ms capt=%.1f det=%.1f total=%.1f intervalo=%s")
+                        .format(estado.placarBranco, estado.direitaBranco,
+                            estado.scoreHabilidade, estado.scoreContexto,
+                            movDx, movDy,
+                            capturaMs.coerceAtLeast(0f), deteccaoMs.coerceAtLeast(0f),
+                            totalMs.coerceAtLeast(0f),
+                            if (intervaloMs > 0f) "%.1f".format(intervaloMs) else "-"))
             }
         }
     }
@@ -219,7 +232,7 @@ object RelatorioSessao {
     }
 
     /**
-     * Uma inferencia do modelo sombra (v30): classe, x, y, confianca
+     * Uma inferencia do modelo sombra (v31): classe, x, y, confianca
      * de cada deteccao + ms. Toda inferencia entra (ritmo dela ja e
      * baixo); e o dado pra julgar se o modelo ajuda na tela do Fixa.
      */
@@ -228,6 +241,7 @@ object RelatorioSessao {
             if (!temSessao) return
             linhas.appendLine(
                 "[${relogio(System.currentTimeMillis())}] MODELO-SOMBRA " +
+                "entrada=${resultado.entradaNome ?: "sem-salvar(teto)"} " +
                 "ms=%.0f %s".format(resultado.ms, ModeloSombra.formatarDeteccoes(resultado)))
         }
     }
@@ -241,6 +255,7 @@ object RelatorioSessao {
                 "ok" -> { gestosOk++; st.gestosOk++ }
                 "cancelado" -> { gestosCancelados++; st.gestosCancelados++ }
                 "recusado" -> { gestosRecusados++; st.gestosRecusados++ }
+                "cancelado-obsoleto" -> gestosObsoletos++
             }
         }
     }
@@ -298,19 +313,19 @@ object RelatorioSessao {
             sb.appendLine("- Periodos sem quadro: $periodosSemQuadro, tempo total sem percepcao: ${semQuadroTotal / 1000}s")
             sb.appendLine()
             sb.appendLine("## Velocidade do laco de leitura (captura+deteccao+decisao)")
-            if (quadros > 0 && somaTotalMs > 0) {
+            if (quadrosMedidos > 0 && somaTotalMs > 0) {
                 val fpsReal = if (intervalos > 0) 1000.0 / (somaIntervaloMs / intervalos) else 0.0
                 // p95 aproximado pelo histograma do tempo total.
                 val limites = listOf("10", "20", "33", "50", "80", "120", "120+")
                 var acumulado = 0L; var p95 = "120+"
                 for (i in histTotal.indices) {
                     acumulado += histTotal[i]
-                    if (acumulado >= quadros * 0.95) { p95 = limites[i]; break }
+                    if (acumulado >= quadrosMedidos * 0.95) { p95 = limites[i]; break }
                 }
                 sb.appendLine("- FPS real medio do laco: %.1f (intervalo medio %.1fms entre quadros)"
                     .format(fpsReal, if (intervalos > 0) somaIntervaloMs / intervalos else 0.0))
-                sb.appendLine("- Tempo medio por quadro: captura %.1fms + deteccao %.1fms = total %.1fms"
-                    .format(somaCapturaMs / quadros, somaDeteccaoMs / quadros, somaTotalMs / quadros))
+                sb.appendLine("- Tempo medio por quadro: captura %.1fms + deteccao %.1fms = total %.1fms (em $quadrosMedidos quadros medidos)"
+                    .format(somaCapturaMs / quadrosMedidos, somaDeteccaoMs / quadrosMedidos, somaTotalMs / quadrosMedidos))
                 sb.appendLine("- Pior quadro: total %.1fms, deteccao %.1fms; p95 do total <= %sms"
                     .format(piorTotalMs, piorDeteccaoMs, p95))
                 sb.appendLine("- Histograma do total: <10ms=${histTotal[0]}, 10-20=${histTotal[1]}, " +
@@ -322,7 +337,7 @@ object RelatorioSessao {
                 sb.appendLine("- Sem quadros medidos nesta sessao.")
             }
             sb.appendLine()
-            sb.appendLine("## Modelo em modo sombra (v30 - observou, nao disparou acao)")
+            sb.appendLine("## Modelo em modo sombra (v31 - observou, nao disparou acao)")
             for (linha in ModeloSombra.resumoRelatorio()) sb.appendLine(linha)
             sb.appendLine()
             sb.appendLine("## Resumo - o que ele decidiu e fez")
@@ -335,7 +350,8 @@ object RelatorioSessao {
                  else acoesPorTipo.entries.sortedByDescending { it.value }
                      .joinToString(", ") { "${it.key}=${it.value}" }))
             sb.appendLine("- Toques disparados: $toquesDisparados")
-            sb.appendLine("- Gestos: ok=$gestosOk cancelado=$gestosCancelados recusado=$gestosRecusados")
+            sb.appendLine("- Gestos: ok=$gestosOk cancelado=$gestosCancelados recusado=$gestosRecusados " +
+                "cancelado-obsoleto=$gestosObsoletos (callback de segmento ja substituido, ignorado)")
             for (modo in ModoBot.values()) {
                 val st = porModo[modo] ?: continue
                 if (st.quadros == 0L && st.toques == 0L) continue

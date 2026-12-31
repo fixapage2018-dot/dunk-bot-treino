@@ -26,7 +26,8 @@ class RastreadorAlvo {
 
     /** Posicao prevista pro proximo quadro (-1,-1 sem rastro). */
     fun previsao(): Pair<Float, Float> =
-        if (!ativo) -1f to -1f else (x + vx) to (y + vy)
+        if (!ativo) -1f to -1f
+        else (x + vx).coerceIn(0f, 1f) to (y + vy).coerceIn(0f, 1f)
 
     /**
      * Posicao prevista daqui a [quadros] quadros (fracao vale), pra
@@ -42,7 +43,7 @@ class RastreadorAlvo {
         var dx = vx * quadros; var dy = vy * quadros
         val d = hypot(dx, dy)
         if (d > 0.07f) { dx *= 0.07f / d; dy *= 0.07f / d }
-        return (x + dx) to (y + dy)
+        return (x + dx).coerceIn(0f, 1f) to (y + dy).coerceIn(0f, 1f)
     }
 
     /**
@@ -76,7 +77,8 @@ class RastreadorAlvo {
         falhas++
         if (falhas > MAX_FALHAS) { reiniciar(); return Triple(-1f, -1f, false) }
         // Quadro falho: anda com a previsao, velocidade amortecendo.
-        x += vx; y += vy
+        // Clamp na tela: sem isso o rastro saia pra x=1,20 no log.
+        x = (x + vx).coerceIn(0f, 1f); y = (y + vy).coerceIn(0f, 1f)
         vx *= 0.85f; vy *= 0.85f
         return Triple(x, y, false)
     }

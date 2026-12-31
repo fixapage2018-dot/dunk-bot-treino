@@ -27,9 +27,15 @@ import java.util.zip.ZipOutputStream
 object QuadrosSessao {
     private const val MAX_QUADROS = 90
     private const val INTERVALO_MS = 3000L
+    // Entradas do modelo sombra: 384x180 JPEG ~20KB; teto 200 =
+    // ~4MB no zip, sem estourar armazenamento nem o envio do Fixa.
+    const val MAX_ENTRADAS_MODELO = 200
     private var ultimoSalvoMs = 0L
     private var contador = 0
+    private var contadorEntradas = 0
     @Volatile var totalSalvos = 0
+        private set
+    @Volatile var totalEntradasModelo = 0
         private set
 
     private fun pasta(contexto: Context) = File(contexto.filesDir, "quadros-sessao")
@@ -41,6 +47,40 @@ object QuadrosSessao {
             pasta(contexto).mkdirs()
         } catch (_: Throwable) {}
         ultimoSalvoMs = 0L; contador = 0; totalSalvos = 0
+        contadorEntradas = 0; totalEntradasModelo = 0
+    }
+
+    /**
+     * Salva o quadro EXATO de entrada de uma inferencia do modelo
+     * (384x180, o mesmo bitmap que virou tensor) como
+     * modelo-entrada-NNNN.jpg na pasta da sessao (vai no mesmo zip).
+     * Retorna o nome do arquivo, ou null se bateu o teto (quem chama
+     * recicla o bitmap). Com o nome, reciclar e responsabilidade
+     * daqui (compressao em outra thread, fora do laco).
+     */
+    fun salvarEntradaModelo(contexto: Context, entrada: Bitmap): String? {
+        synchronized(travaArquivo) {
+            if (contadorEntradas >= MAX_ENTRADAS_MODELO) return null
+            contadorEntradas++
+        }
+        val nome = "modelo-entrada-%04d.jpg".format(contadorEntradas)
+        val numero = contadorEntradas
+        val dir = pasta(contexto)
+        Thread {
+            try {
+                synchronized(travaArquivo) {
+                    dir.mkdirs()
+                    FileOutputStream(File(dir, nome)).use {
+                        entrada.compress(Bitmap.CompressFormat.JPEG, 80, it)
+                    }
+                    if (numero > totalEntradasModelo) totalEntradasModelo = numero
+                }
+            } catch (_: Throwable) {
+            } finally {
+                try { entrada.recycle() } catch (_: Throwable) {}
+            }
+        }.start()
+        return nome
     }
 
     /**
@@ -79,8 +119,9 @@ object QuadrosSessao {
             // quadro salvo, com idade - rotular depois compara direto.
             val sombra = ModeloSombra.ultimo
             val modeloTxt = if (sombra == null) "modelo=sem-inferencia" else
-                "modeloMs=%.0f;modeloIdadeMs=%d;modelo=%s".format(
+                "modeloMs=%.0f;modeloIdadeMs=%d;modeloEntrada=%s;modelo=%s".format(
                     sombra.ms, agora - sombra.quandoMs,
+                    sombra.entradaNome ?: "sem-salvar(teto)",
                     ModeloSombra.formatarDeteccoes(sombra))
             val linha = "$nome;${SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(agora))};" +
                 "$modo;$ctx;eu=${pos(estado.euX, estado.euY)};" +
@@ -97,7 +138,7 @@ object QuadrosSessao {
                         }
                         val indice = File(dir, "indice.csv")
                         if (!indice.exists()) indice.writeText(
-                            "arquivo;hora;modo;contexto;eu;euVisto;oponente;oponenteVisto;iconeBola;decisao;modeloMs;modeloIdadeMs;modelo\n")
+                            "arquivo;hora;modo;contexto;eu;euVisto;oponente;oponenteVisto;iconeBola;decisao;modeloMs;modeloIdadeMs;modeloEntrada;modelo\n")
                         indice.appendText(linha)
                         totalSalvos = numero
                     }

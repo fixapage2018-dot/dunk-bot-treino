@@ -39,6 +39,13 @@ class ToqueService : AccessibilityService() {
 
     // Estado do dedo segurado no joystick (tudo guardado por `trava`).
     private var strokeAtual: GestureDescription.StrokeDescription? = null
+    // Gesto despachado mais recente: callback de gesto DIFERENTE e
+    // obsoleto (segmento substituido apos timeout de pausa/reinicio
+    // de cadeia) e NAO pode mexer no estado. Sem isso, o callback
+    // atrasado anulava strokeAtual do segmento NOVO, o laco despachava
+    // outro gesto por cima e o sistema cancelava o em voo - cascata
+    // compativel com os 637/1183 cancelados da sessao v30.
+    private var gestoAtual: GestureDescription? = null
     private var segmentoEmAndamento = false
     private var soltando = false      // segmento final (willContinue=false) despachado
     private var querSoltar = false    // soltar assim que o segmento atual terminar
@@ -66,7 +73,8 @@ class ToqueService : AccessibilityService() {
         try {
             synchronized(trava) {
                 alvoX = null; alvoY = null; pausado = true; querSoltar = true
-                strokeAtual = null; segmentoEmAndamento = false; soltando = false
+                strokeAtual = null; gestoAtual = null
+                segmentoEmAndamento = false; soltando = false
             }
         } catch (_: Throwable) {}
         if (instancia === this) instancia = null
@@ -111,7 +119,9 @@ class ToqueService : AccessibilityService() {
         try {
             synchronized(trava) {
                 alvoX = null; alvoY = null; pausado = true; querSoltar = true
-                if (!segmentoEmAndamento) { strokeAtual = null; soltando = false }
+                if (!segmentoEmAndamento) {
+                    strokeAtual = null; gestoAtual = null; soltando = false
+                }
             }
         } catch (_: Throwable) {}
     }
@@ -140,7 +150,8 @@ class ToqueService : AccessibilityService() {
                 System.currentTimeMillis() - ultimoCallbackMs > 1500) {
                 // Cadeia travada (callback nunca veio): limpa e recomeca,
                 // senao o dedo fica preso e o personagem nao mexe nunca.
-                strokeAtual = null; segmentoEmAndamento = false; soltando = false
+                strokeAtual = null; gestoAtual = null
+                segmentoEmAndamento = false; soltando = false
                 ultimoGesto = "reiniciado"
             }
             // Se um segmento esta rolando (inclusive o de soltar), o
@@ -168,7 +179,10 @@ class ToqueService : AccessibilityService() {
         }
         // Se nao soltou a tempo, o dispatch do toque do botao cancela o
         // gesto segurado de qualquer forma; limpa o estado pra retomar limpo.
-        synchronized(trava) { strokeAtual = null; segmentoEmAndamento = false; soltando = false }
+        synchronized(trava) {
+            strokeAtual = null; gestoAtual = null
+            segmentoEmAndamento = false; soltando = false
+        }
     }
 
     /** Solta o joystick de vez (botao PARAR). Nao bloqueia. */
@@ -176,7 +190,9 @@ class ToqueService : AccessibilityService() {
         try {
             synchronized(trava) {
                 alvoX = null; alvoY = null; pausado = true; querSoltar = true
-                if (!segmentoEmAndamento) { strokeAtual = null; soltando = false }
+                if (!segmentoEmAndamento) {
+                    strokeAtual = null; gestoAtual = null; soltando = false
+                }
             }
         } catch (_: Throwable) {}
     }
@@ -184,6 +200,7 @@ class ToqueService : AccessibilityService() {
     // ---- maquina de segmentos encadeados (sempre com `trava` segurada) ----
 
     private fun iniciarSegmento() {
+        if (segmentoEmAndamento) return // despachar por cima cancela o em voo
         val ax = alvoX ?: return
         val ay = alvoY ?: return
         val caminho = Path().apply { moveTo(centroX, centroY); lineTo(ax, ay) }
@@ -227,13 +244,15 @@ class ToqueService : AccessibilityService() {
         strokeAtual = stroke
         segmentoEmAndamento = true
         val gesto = GestureDescription.Builder().addStroke(stroke).build()
+        gestoAtual = gesto
         val ok = try { dispatchGesture(gesto, callback, handler) } catch (e: Throwable) {
             RegistroErro.registrar(this, "ToqueService.despachar", e); false
         }
         ultimoGesto = if (ok) "ok" else "recusado"
         if (!ok) RelatorioSessao.gesto("recusado")
         if (!ok) {
-            strokeAtual = null; segmentoEmAndamento = false; soltando = false
+            strokeAtual = null; gestoAtual = null
+            segmentoEmAndamento = false; soltando = false
             agendarRetomada()
         }
     }
@@ -249,6 +268,11 @@ class ToqueService : AccessibilityService() {
 
     private val callback = object : GestureResultCallback() {
         override fun onCompleted(gestureDescription: GestureDescription) {
+          // Callback obsoleto (segmento ja substituido): nao toca no
+          // estado do segmento novo.
+          if (synchronized(trava) { gestureDescription !== gestoAtual }) {
+              RelatorioSessao.gesto("cancelado-obsoleto"); return
+          }
           ultimoCallbackMs = System.currentTimeMillis(); ultimoGesto = "ok"; RelatorioSessao.gesto("ok")
           try {
             synchronized(trava) {
@@ -257,7 +281,7 @@ class ToqueService : AccessibilityService() {
                     soltando -> {
                         // Dedo levantou. Se ja pediram pra retomar (botao
                         // tocado ou nova decisao), volta pro joystick ja.
-                        soltando = false; strokeAtual = null
+                        soltando = false; strokeAtual = null; gestoAtual = null
                         if (alvoX != null && !pausado) { querSoltar = false; iniciarSegmento() }
                     }
                     querSoltar || pausado || alvoX == null -> despacharSoltura()
@@ -267,15 +291,22 @@ class ToqueService : AccessibilityService() {
             }
           } catch (e: Throwable) {
             RegistroErro.registrar(this@ToqueService, "ToqueService.onCompleted", e)
-            synchronized(trava) { segmentoEmAndamento = false; strokeAtual = null; soltando = false }
+            synchronized(trava) {
+                segmentoEmAndamento = false; strokeAtual = null
+                gestoAtual = null; soltando = false
+            }
           }
         }
 
         override fun onCancelled(gestureDescription: GestureDescription) {
+          if (synchronized(trava) { gestureDescription !== gestoAtual }) {
+              RelatorioSessao.gesto("cancelado-obsoleto"); return
+          }
           ultimoCallbackMs = System.currentTimeMillis(); ultimoGesto = "cancelado"; RelatorioSessao.gesto("cancelado")
           try {
             synchronized(trava) {
-                segmentoEmAndamento = false; soltando = false; strokeAtual = null
+                segmentoEmAndamento = false; soltando = false
+                strokeAtual = null; gestoAtual = null
                 // Cancelado pelo sistema (ex.: limite de duracao do gesto):
                 // se era pra estar se mexendo, recomeca do centro do joystick.
                 if (alvoX != null && !pausado && !querSoltar) agendarRetomada()

@@ -85,7 +85,7 @@ class BotService : Service() {
     private var emaTotalMs = 0f
     private var fioCaptura: android.os.HandlerThread? = null
     private var handlerCaptura: Handler? = null
-    // MODELO SOMBRA (v30): thread propria de baixa prioridade; o laco
+    // MODELO SOMBRA (v31, ORT int8): thread propria de baixa prioridade; o laco
     // de leitura/acao so oferece quadro (reduzido p/ 384x180) quando o
     // portao esta aberto e a inferencia anterior ja terminou - quadro
     // excedente e DESCARTADO, nunca enfileirado. O modelo nao age.
@@ -189,7 +189,7 @@ class BotService : Service() {
             executorSombra.execute {
                 try {
                     // Pesos em base64 (texto) pra subir pelo GitHub; decodifica aqui.
-                    val b64 = assets.open("modelo-sombra.b64").bufferedReader().use { it.readText() }
+                    val b64 = assets.open("modelo-sombra.onnx.b64").bufferedReader().use { it.readText() }
                     val bytes = Base64.decode(b64, Base64.DEFAULT)
                     java.io.ByteArrayInputStream(bytes).use { ModeloSombra.carregar(it) }
                 } catch (e: Throwable) {
@@ -350,14 +350,18 @@ class BotService : Service() {
                     RelatorioSessao.quadro(modo, estado, decisao, podeClicar,
                         mov?.dx ?: 0f, mov?.dy ?: 0f,
                         capturaMs, deteccaoMs, totalMs, intervaloMs)
-                    // Dataset: 1 quadro a cada ~3s SO em partida (portao
-                    // aberto); compressao fora do laco (QuadrosSessao).
-                    if (PortaoPartida.aberto) {
+                    // Dataset + modelo: SO com portao aberto E evidencia
+                    // FORTE neste quadro (podeClicar). Menu/cartas/intro:
+                    // zero inferencia e zero quadro salvo (sessao v30:
+                    // 14/31 inferencias e 23/65 quadros fora de partida).
+                    if (podeClicar) {
                         QuadrosSessao.oferecer(this, quadro, capturaLargura, modo, estado, decisao)
                         oferecerQuadroSombra(quadro, capturaLargura)
                     }
                     val raio = minOf(largura, altura) * 0.13f
-                    if (modo == ModoBot.AUTOMATICO && podeClicar && mov != null) {
+                    // Joystick: aberto + evidencia MEDIA neste quadro
+                    // (tolera quadro medio em partida, nunca menu).
+                    if (modo == ModoBot.AUTOMATICO && PortaoPartida.podeMover(estado) && mov != null) {
                         toques?.manterJoystick(mov.dx * raio, mov.dy * raio, largura, altura)
                     } else {
                         toques?.soltarJoystick()
@@ -429,7 +433,8 @@ class BotService : Service() {
                             RelatorioSessao.acaoDisparada(modo, decisao.acao, decisao.motivo, coordsAcao, latenciaMs)
                             // ...e volta pro joystick so se havia alvo
                             // percebido neste quadro (mov != null).
-                            if (ativo && modo == ModoBot.AUTOMATICO && mov != null)
+                            if (ativo && modo == ModoBot.AUTOMATICO && mov != null &&
+                                PortaoPartida.podeMover(estado))
                                 toques.manterJoystick(mov.dx * raio, mov.dy * raio, largura, altura)
                         }
                     }
@@ -523,7 +528,12 @@ class BotService : Service() {
             }
             pequeno.getPixels(pixelsSombra, 0, ModeloSombra.LARGURA,
                 0, 0, ModeloSombra.LARGURA, ModeloSombra.ALTURA)
-            pequeno.recycle()
+            // Salva o quadro EXATO de entrada (384x180) da inferencia
+            // no zip da sessao: avaliacao futura casa deteccao x quadro
+            // sem defasagem (v30: idade mediana 4s no indice). Teto em
+            // QuadrosSessao; null = teto batido, recicla aqui.
+            val entradaNome = QuadrosSessao.salvarEntradaModelo(this, pequeno)
+            if (entradaNome == null) pequeno.recycle()
             val plano = ModeloSombra.LARGURA * ModeloSombra.ALTURA
             for (i in 0 until plano) {
                 val p = pixelsSombra[i]
@@ -536,7 +546,7 @@ class BotService : Service() {
             val geracao = geracaoSombra
             executorSombra.execute {
                 try {
-                    val resultado = ModeloSombra.inferir(rgbSombra)
+                    val resultado = ModeloSombra.inferir(rgbSombra, entradaNome)
                     if (resultado != null && geracao == geracaoSombra && ativo)
                         RelatorioSessao.modeloSombra(resultado)
                 } catch (e: Throwable) {

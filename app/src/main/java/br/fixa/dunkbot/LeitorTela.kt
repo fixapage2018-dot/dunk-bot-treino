@@ -183,7 +183,9 @@ object LeitorTela {
         val bolaX: Float = -1f, val bolaY: Float = -1f,
         val iconeBolaX: Float = -1f, val iconeBolaY: Float = -1f,
         val euNesteQuadro: Boolean = false,
-        val oponenteNesteQuadro: Boolean = false
+        val oponenteNesteQuadro: Boolean = false,
+        val placarBranco: Float = 0f,
+        val direitaBranco: Float = 0f
     ) { val melhorScore get() = maxOf(scoreHab, scoreCtx) }
 
     private var bolaYAnterior: Float? = null
@@ -521,6 +523,28 @@ object LeitorTela {
             scoreDefesa = maxOf(scoreDefesa, dice(totalRoubada, templateRoubada))
         }
         val scoreCtx = maxOf(scoreAtaque, scoreDefesa)
+        // Sinais do portao (replay 31/12): fracao de branco no placar
+        // (canto sup. esquerdo) e na faixa dos botoes a direita.
+        // Amostragem passo 2 sobre pixels ja lidos: custo pequeno.
+        fun fracaoBranco(x0: Int, y0: Int, x1: Int, y1: Int, limiar: Int): Float {
+            var brancos = 0; var total = 0
+            var y = y0
+            while (y < y1) {
+                val base = y * w
+                var x = x0
+                while (x < x1) {
+                    val c = pixels[base + x]
+                    if (((c shr 16) and 0xFF) > limiar &&
+                        ((c shr 8) and 0xFF) > limiar && (c and 0xFF) > limiar) brancos++
+                    total++; x += 2
+                }
+                y += 2
+            }
+            return if (total == 0) 0f else brancos.toFloat() / total
+        }
+        val placarBranco = fracaoBranco(0, 0, (w * 0.14f).toInt(), (h * 0.14f).toInt(), 185)
+        val direitaBranco = fracaoBranco(
+            (w * 0.72f).toInt(), (h * 0.30f).toInt(), w, (h * 0.92f).toInt(), 200)
         val (r, g, bl) = mediaRegiao(w, h, 830, 330)
         val s = sinaisJanela(w, h)
         return LeituraCrua(
@@ -536,7 +560,9 @@ object LeitorTela {
             bolaX = s.bolaX, bolaY = s.bolaY,
             iconeBolaX = s.iconeBolaX, iconeBolaY = s.iconeBolaY,
             euNesteQuadro = s.euNesteQuadro,
-            oponenteNesteQuadro = s.oponenteNesteQuadro
+            oponenteNesteQuadro = s.oponenteNesteQuadro,
+            placarBranco = placarBranco,
+            direitaBranco = direitaBranco
         )
     }
 
@@ -639,7 +665,9 @@ object LeitorTela {
             iconeBolaX = crua.iconeBolaX, iconeBolaY = crua.iconeBolaY,
             euComBola = perto(euX, euY, crua.iconeBolaX, crua.iconeBolaY, 0.17f),
             companheiroComBola = crua.iconeBolaX >= 0f &&
-                !perto(euX, euY, crua.iconeBolaX, crua.iconeBolaY, 0.17f)
+                !perto(euX, euY, crua.iconeBolaX, crua.iconeBolaY, 0.17f),
+            placarBranco = crua.placarBranco,
+            direitaBranco = crua.direitaBranco
         )
     }
 }
