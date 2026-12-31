@@ -10,6 +10,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -19,6 +20,7 @@ import android.media.projection.MediaProjectionManager
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.util.Base64
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.MotionEvent
@@ -83,6 +85,22 @@ class BotService : Service() {
     private var emaTotalMs = 0f
     private var fioCaptura: android.os.HandlerThread? = null
     private var handlerCaptura: Handler? = null
+    // MODELO SOMBRA (v30): thread propria de baixa prioridade; o laco
+    // de leitura/acao so oferece quadro (reduzido p/ 384x180) quando o
+    // portao esta aberto e a inferencia anterior ja terminou - quadro
+    // excedente e DESCARTADO, nunca enfileirado. O modelo nao age.
+    private val executorSombra = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "dunkbot-modelo-sombra").apply {
+            priority = Thread.NORM_PRIORITY - 1
+            isDaemon = true
+        }
+    }
+    @Volatile private var sombraOcupado = false
+    @Volatile private var geracaoSombra = 0
+    @Volatile private var fimUltimaSombraMs = 0L
+    private var ultimaOfertaSombraMs = 0L
+    private val pixelsSombra = IntArray(ModeloSombra.LARGURA * ModeloSombra.ALTURA)
+    private val rgbSombra = FloatArray(3 * ModeloSombra.LARGURA * ModeloSombra.ALTURA)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -162,6 +180,22 @@ class BotService : Service() {
             PortaoPartida.reiniciar(); ConfirmacaoOponente.reiniciar() // nasce FECHADO: menu nao recebe clique
             RelatorioSessao.iniciar(modo) // log da sessao pro relatorio do Fixa
             QuadrosSessao.iniciar(this) // dataset: amostra de quadros da partida
+            // Modelo sombra: carrega o asset fora do laco; se falhar, o
+            // overlay/relatorio mostram o erro e o bot segue como na v29.
+            ModeloSombra.reiniciarStats()
+            geracaoSombra++
+            sombraOcupado = false
+            ultimaOfertaSombraMs = 0L
+            executorSombra.execute {
+                try {
+                    // Pesos em base64 (texto) pra subir pelo GitHub; decodifica aqui.
+                    val b64 = assets.open("modelo-sombra.b64").bufferedReader().use { it.readText() }
+                    val bytes = Base64.decode(b64, Base64.DEFAULT)
+                    java.io.ByteArrayInputStream(bytes).use { ModeloSombra.carregar(it) }
+                } catch (e: Throwable) {
+                    RegistroErro.registrar(this, "BotService.modeloSombra.carregar", e)
+                }
+            }
             ativo = true; rodando = true
             executor.execute { laco() }
         } catch (e: Throwable) {
@@ -291,7 +325,8 @@ class BotService : Service() {
                             "TREINO ${modo.name} $ctx | $hab: ${decisao.acao}" +
                             " alvo ${Comportamento.nomeFase()}\n" +
                             "${PortaoPartida.descricao(estado)}\n" +
-                            "${estado.resumoEntidades()}\n${decisao.motivo}\n$diag"
+                            "${estado.resumoEntidades()}\n" +
+                            "${ModeloSombra.resumoOverlay()}\n${decisao.motivo}\n$diag"
                         handler.post { textoDecisao?.text = textoOverlay }
                     }
 
@@ -317,8 +352,10 @@ class BotService : Service() {
                         capturaMs, deteccaoMs, totalMs, intervaloMs)
                     // Dataset: 1 quadro a cada ~3s SO em partida (portao
                     // aberto); compressao fora do laco (QuadrosSessao).
-                    if (PortaoPartida.aberto)
+                    if (PortaoPartida.aberto) {
                         QuadrosSessao.oferecer(this, quadro, capturaLargura, modo, estado, decisao)
+                        oferecerQuadroSombra(quadro, capturaLargura)
+                    }
                     val raio = minOf(largura, altura) * 0.13f
                     if (modo == ModoBot.AUTOMATICO && podeClicar && mov != null) {
                         toques?.manterJoystick(mov.dx * raio, mov.dy * raio, largura, altura)
@@ -453,6 +490,69 @@ class BotService : Service() {
         }
     }
 
+    /**
+     * Oferece o quadro ao modelo sombra (so em partida, no maximo a
+     * cada 400ms e so se a inferencia anterior terminou). Reduz pra
+     * 384x180 sem filtro (nearest, igual ao resize do treino) e
+     * converte pra CHW float 0..1. Custo no laco: so na oferta.
+     * O resultado NAO volta pra decisao: vai pro overlay/relatorio.
+     */
+    private fun oferecerQuadroSombra(quadro: Bitmap, larguraUtil: Int) {
+        if (!ModeloSombra.pronto || sombraOcupado) return
+        val agora = System.currentTimeMillis()
+        if (agora - ultimaOfertaSombraMs < 400) return
+        // Respiro pro jogo: 250ms de folga entre inferencias (teto de
+        // ocupacao das 2 threads sombra, sem enfileirar quadro velho).
+        if (agora - fimUltimaSombraMs < 250) return
+        if (quadro.isRecycled || larguraUtil <= 0 || quadro.height <= 0) return
+        try {
+            val matriz = Matrix().apply {
+                setScale(
+                    ModeloSombra.LARGURA.toFloat() / larguraUtil,
+                    ModeloSombra.ALTURA.toFloat() / quadro.height
+                )
+            }
+            var pequeno = Bitmap.createBitmap(
+                quadro, 0, 0, larguraUtil, quadro.height, matriz, false)
+            if (pequeno.width != ModeloSombra.LARGURA ||
+                pequeno.height != ModeloSombra.ALTURA) {
+                val exato = Bitmap.createScaledBitmap(
+                    pequeno, ModeloSombra.LARGURA, ModeloSombra.ALTURA, false)
+                if (exato !== pequeno) pequeno.recycle()
+                pequeno = exato
+            }
+            pequeno.getPixels(pixelsSombra, 0, ModeloSombra.LARGURA,
+                0, 0, ModeloSombra.LARGURA, ModeloSombra.ALTURA)
+            pequeno.recycle()
+            val plano = ModeloSombra.LARGURA * ModeloSombra.ALTURA
+            for (i in 0 until plano) {
+                val p = pixelsSombra[i]
+                rgbSombra[i] = ((p shr 16) and 0xFF) / 255f
+                rgbSombra[plano + i] = ((p shr 8) and 0xFF) / 255f
+                rgbSombra[2 * plano + i] = (p and 0xFF) / 255f
+            }
+            ultimaOfertaSombraMs = agora
+            sombraOcupado = true
+            val geracao = geracaoSombra
+            executorSombra.execute {
+                try {
+                    val resultado = ModeloSombra.inferir(rgbSombra)
+                    if (resultado != null && geracao == geracaoSombra && ativo)
+                        RelatorioSessao.modeloSombra(resultado)
+                } catch (e: Throwable) {
+                    RegistroErro.registrar(this, "BotService.modeloSombra.inferir", e)
+                } finally {
+                    fimUltimaSombraMs = System.currentTimeMillis()
+                    sombraOcupado = false
+                }
+            }
+        } catch (e: Throwable) {
+            // Modelo sombra nunca derruba nem trava o bot.
+            sombraOcupado = false
+            RegistroErro.registrar(this, "BotService.oferecerQuadroSombra", e)
+        }
+    }
+
     private fun mostrarOverlay() {
       try {
         janela = getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -578,6 +678,7 @@ class BotService : Service() {
             RelatorioSessao.persistirAoParar(this)
         }
         ativo = false; rodando = false
+        geracaoSombra++ // inferencia em voo nao registra depois do PARAR
         try { ToqueService.instancia?.cancelarGestos() } catch (_: Throwable) {}
         try {
             val ov = overlay

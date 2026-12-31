@@ -9,8 +9,8 @@ android {
         applicationId = "br.fixa.dunkbot"
         minSdk = 26
         targetSdk = 34
-        versionCode = 29
-        versionName = "0.28-oponente-escuro"
+        versionCode = 30
+        versionName = "0.29-modelo-sombra"
     }
     buildTypes { release { isMinifyEnabled = false } }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }

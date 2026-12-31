@@ -75,11 +75,18 @@ object QuadrosSessao {
                 try { recorte.recycle() } catch (_: Throwable) {}
             val ctx = when (estado.atacando) { true -> "ATAQUE"; false -> "DEFESA"; null -> "SEM_LEITURA" }
             fun pos(x: Float, y: Float) = if (x < 0f) "" else "%.3f;%.3f".format(x, y)
+            // Modelo sombra (v30): deteccoes mais recentes junto do
+            // quadro salvo, com idade - rotular depois compara direto.
+            val sombra = ModeloSombra.ultimo
+            val modeloTxt = if (sombra == null) "modelo=sem-inferencia" else
+                "modeloMs=%.0f;modeloIdadeMs=%d;modelo=%s".format(
+                    sombra.ms, agora - sombra.quandoMs,
+                    ModeloSombra.formatarDeteccoes(sombra))
             val linha = "$nome;${SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(agora))};" +
                 "$modo;$ctx;eu=${pos(estado.euX, estado.euY)};" +
                 "euVisto=${estado.euNesteQuadro};oponente=${pos(estado.oponenteX, estado.oponenteY)};" +
                 "oponenteVisto=${estado.oponenteNesteQuadro};iconeBola=${pos(estado.iconeBolaX, estado.iconeBolaY)};" +
-                "decisao=${decisao.acao}\n"
+                "decisao=${decisao.acao};$modeloTxt\n"
             val dir = pasta(contexto)
             Thread {
                 try {
@@ -90,7 +97,7 @@ object QuadrosSessao {
                         }
                         val indice = File(dir, "indice.csv")
                         if (!indice.exists()) indice.writeText(
-                            "arquivo;hora;modo;contexto;eu;euVisto;oponente;oponenteVisto;iconeBola;decisao\n")
+                            "arquivo;hora;modo;contexto;eu;euVisto;oponente;oponenteVisto;iconeBola;decisao;modeloMs;modeloIdadeMs;modelo\n")
                         indice.appendText(linha)
                         totalSalvos = numero
                     }

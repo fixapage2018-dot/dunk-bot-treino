@@ -218,6 +218,20 @@ object RelatorioSessao {
         }
     }
 
+    /**
+     * Uma inferencia do modelo sombra (v30): classe, x, y, confianca
+     * de cada deteccao + ms. Toda inferencia entra (ritmo dela ja e
+     * baixo); e o dado pra julgar se o modelo ajuda na tela do Fixa.
+     */
+    fun modeloSombra(resultado: ModeloSombra.Resultado) {
+        synchronized(trava) {
+            if (!temSessao) return
+            linhas.appendLine(
+                "[${relogio(System.currentTimeMillis())}] MODELO-SOMBRA " +
+                "ms=%.0f %s".format(resultado.ms, ModeloSombra.formatarDeteccoes(resultado)))
+        }
+    }
+
     /** Resultado de gesto do ToqueService (ok/cancelado/recusado). */
     fun gesto(resultado: String) {
         synchronized(trava) {
@@ -307,6 +321,9 @@ object RelatorioSessao {
             } else {
                 sb.appendLine("- Sem quadros medidos nesta sessao.")
             }
+            sb.appendLine()
+            sb.appendLine("## Modelo em modo sombra (v30 - observou, nao disparou acao)")
+            for (linha in ModeloSombra.resumoRelatorio()) sb.appendLine(linha)
             sb.appendLine()
             sb.appendLine("## Resumo - o que ele decidiu e fez")
             sb.appendLine("- Decisoes por tipo: " +
