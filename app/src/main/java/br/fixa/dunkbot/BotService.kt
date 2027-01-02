@@ -177,7 +177,8 @@ class BotService : Service() {
             } catch (_: Throwable) { ModoBot.AUTOMATICO }
             mostrarOverlay()
             LeitorTela.reiniciar(); Comportamento.reiniciar(); Repertorio.reiniciar()
-            PortaoPartida.reiniciar(); ConfirmacaoOponente.reiniciar() // nasce FECHADO: menu nao recebe clique
+            PortaoPartida.reiniciar(); ConfirmacaoOponente.reiniciar()
+            ConfirmacaoModelo.reiniciar() // nasce FECHADO: menu nao recebe clique
             RelatorioSessao.iniciar(modo) // log da sessao pro relatorio do Fixa
             QuadrosSessao.iniciar(this) // dataset: amostra de quadros da partida
             // Modelo sombra: carrega o asset fora do laco; se falhar, o
@@ -297,12 +298,16 @@ class BotService : Service() {
 
                     ultimoQuadroMs = System.currentTimeMillis(); quadrosPegos++
                     val inicioDeteccaoNs = System.nanoTime()
-                    val estado = LeitorTela.ler(quadro, capturaLargura)
+                    val estadoBase = LeitorTela.ler(quadro, capturaLargura)
                     val deteccaoMs = (System.nanoTime() - inicioDeteccaoNs) / 1_000_000f
                     // PORTAO: so age com certeza de partida (HUD confiante
                     // por quadros seguidos). Menu/carregamento/leitura fraca
                     // = zero cliques, zero joystick.
-                    val podeClicar = PortaoPartida.atualizar(estado)
+                    val podeClicar = PortaoPartida.atualizar(estadoBase)
+                    // MODELO INTEGRADO: deteccao fresca so vale com
+                    // portao forte NESTE quadro; fora de partida ou
+                    // quadro velho (>800ms) nao entra na decisao.
+                    val estado = fundirModelo(estadoBase, podeClicar)
                     val decisao = if (modo == ModoBot.ASSISTIDO)
                         MotorAssistido.decidir(estado) else MotorDecisao.decidir(estado)
                     val ctx = when (estado.atacando) { true -> "ATAQUE"; false -> "DEFESA"; null -> "sem leitura" }
@@ -393,7 +398,11 @@ class BotService : Service() {
                     // quadro. Fora de partida: nada, nunca.
                     if (podeClicar && agora - ultimoToque > Limiares.COOLDOWN_GLOBAL_MS &&
                         desdeUltimoDesta > cooldownAcao) {
-                        val seq = Botoes.sequenciaCombo(decisao.acao, varianteCombo)
+                        // ASSISTIDO: toque UNICO, nunca sequencia nem
+                        // joystick/Defesa do Fixa. AUTOMATICO: sequencia.
+                        val seqCompleta = Botoes.sequenciaCombo(decisao.acao, varianteCombo)
+                        val seq = if (modo == ModoBot.ASSISTIDO)
+                            seqCompleta.take(1) else seqCompleta
                         if (seq.isNotEmpty() && toques != null) {
                             ultimoToque = agora
                             ultimoDisparoPorAcao[decisao.acao] = agora
@@ -410,11 +419,11 @@ class BotService : Service() {
                             val latenciaMs = ((System.nanoTime() - inicioQuadroNs) / 1_000_000L)
                             for ((i, par) in seq.withIndex()) {
                                 val (ponto, espera) = par
-                                // ASSISTIDO defendendo: nunca tocar o slot
-                                // do botao Defesa (SLOT_3), nem segurado
-                                // nem curto - quem defende e o Fixa.
+                                // ASSISTIDO: nunca tocar o slot Defesa/
+                                // Corta-luz (SLOT_3), nem segurado nem
+                                // curto, em nenhum contexto.
                                 if (modo == ModoBot.ASSISTIDO &&
-                                    estado.atacando == false && ponto == Botoes.SLOT_3) continue
+                                    ponto == Botoes.SLOT_3) continue
                                 val (x, y) = ponto.px(largura, altura)
                                 if (modo == ModoBot.ASSISTIDO) {
                                     // So toque curto, fora da area do joystick.
@@ -496,19 +505,49 @@ class BotService : Service() {
     }
 
     /**
-     * Oferece o quadro ao modelo sombra (so em partida, no maximo a
-     * cada 400ms e so se a inferencia anterior terminou). Reduz pra
-     * 384x180 sem filtro (nearest, igual ao resize do treino) e
-     * converte pra CHW float 0..1. Custo no laco: so na oferta.
-     * O resultado NAO volta pra decisao: vai pro overlay/relatorio.
+     * Funde a ultima deteccao do modelo no estado, SO se o portao
+     * esta forte neste quadro e a idade (captura->agora) <=800ms.
+     * Oponente = mais perto do meu anel; aliado = mais perto excluindo
+     * eu (dist>0,07 do anel). Sem anel ou deteccao velha: sem modelo.
+     */
+    private fun fundirModelo(base: EstadoJogo, podeClicar: Boolean): EstadoJogo {
+        val r = ModeloSombra.ultimo ?: return base
+        val idade = System.currentTimeMillis() - r.quandoMs
+        if (!podeClicar || idade > ModeloSombra.VALIDADE_MS || base.euX < 0f) return base
+        fun dist(d: ModeloSombra.Deteccao) =
+            kotlin.math.hypot(d.x - base.euX, d.y - base.euY)
+        val opp = r.deteccoes.filter { it.classe == 0 }.minByOrNull { dist(it) }
+        val ali = r.deteccoes.filter { it.classe == 1 && dist(it) > 0.07f }
+            .minByOrNull { dist(it) }
+        return base.copy(
+            modeloFresco = true, modeloIdadeMs = idade,
+            modeloQuandoMs = r.quandoMs,
+            modeloOppX = opp?.x ?: -1f, modeloOppY = opp?.y ?: -1f,
+            modeloOppConf = opp?.conf ?: 0f,
+            modeloOppAcionavel = opp?.acionavel ?: false,
+            modeloOppDist = opp?.let { dist(it) } ?: -1f,
+            modeloAliX = ali?.x ?: -1f, modeloAliY = ali?.y ?: -1f,
+            modeloAliConf = ali?.conf ?: 0f,
+            modeloAliAcionavel = ali?.acionavel ?: false,
+            modeloAliDist = ali?.let { dist(it) } ?: -1f
+        )
+    }
+
+    /**
+     * Oferece o quadro ao modelo (so em partida forte, no maximo a
+     * cada 250ms e so se a inferencia anterior terminou; quadro
+     * excedente descartado, nunca enfileirado). Reduz pra 384x180
+     * sem filtro (nearest, igual ao resize do treino) e converte
+     * pra CHW float 0..1. O resultado fresco volta pra decisao via
+     * fundirModelo, atras do portao e da regra de incerteza.
      */
     private fun oferecerQuadroSombra(quadro: Bitmap, larguraUtil: Int) {
         if (!ModeloSombra.pronto || sombraOcupado) return
         val agora = System.currentTimeMillis()
-        if (agora - ultimaOfertaSombraMs < 400) return
-        // Respiro pro jogo: 250ms de folga entre inferencias (teto de
-        // ocupacao das 2 threads sombra, sem enfileirar quadro velho).
-        if (agora - fimUltimaSombraMs < 250) return
+        if (agora - ultimaOfertaSombraMs < 250) return
+        // Respiro pro jogo: 100ms de folga entre inferencias, sem
+        // enfileirar quadro velho (idade de validade e 800ms).
+        if (agora - fimUltimaSombraMs < 100) return
         if (quadro.isRecycled || larguraUtil <= 0 || quadro.height <= 0) return
         try {
             val matriz = Matrix().apply {
@@ -544,9 +583,10 @@ class BotService : Service() {
             ultimaOfertaSombraMs = agora
             sombraOcupado = true
             val geracao = geracaoSombra
+            val capturaMs = agora
             executorSombra.execute {
                 try {
-                    val resultado = ModeloSombra.inferir(rgbSombra, entradaNome)
+                    val resultado = ModeloSombra.inferir(rgbSombra, entradaNome, capturaMs)
                     if (resultado != null && geracao == geracaoSombra && ativo)
                         RelatorioSessao.modeloSombra(resultado)
                 } catch (e: Throwable) {
@@ -603,7 +643,7 @@ class BotService : Service() {
                     // Solta qualquer gesto em andamento na hora: assistido
                     // nao herda joystick/botao segurado do automatico.
                     try { ToqueService.instancia?.cancelarGestos() } catch (_: Throwable) {}
-                    ConfirmacaoOponente.reiniciar()
+                    ConfirmacaoOponente.reiniciar(); ConfirmacaoModelo.reiniciar()
                 }
             }
         }

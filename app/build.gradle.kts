@@ -9,7 +9,7 @@ android {
         applicationId = "br.fixa.dunkbot"
         minSdk = 26
         targetSdk = 34
-        versionCode = 31
+        versionCode = 32 // so interno: Android exige subir p/ instalar por cima; sem versao visivel nova
         versionName = "0.30-modelo-rapido"
         // v31: ONNX Runtime so pro Redmi (arm64). Sem isso o APK
         // carregaria .so de 4 ABIs (~90MB); so arm64 = ~18MB bruto,

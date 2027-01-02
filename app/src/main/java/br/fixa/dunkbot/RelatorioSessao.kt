@@ -337,7 +337,7 @@ object RelatorioSessao {
                 sb.appendLine("- Sem quadros medidos nesta sessao.")
             }
             sb.appendLine()
-            sb.appendLine("## Modelo em modo sombra (v31 - observou, nao disparou acao)")
+            sb.appendLine("## Modelo integrado a decisao (par int8 + decode C; incerteza = nao age)")
             for (linha in ModeloSombra.resumoRelatorio()) sb.appendLine(linha)
             sb.appendLine()
             sb.appendLine("## Resumo - o que ele decidiu e fez")

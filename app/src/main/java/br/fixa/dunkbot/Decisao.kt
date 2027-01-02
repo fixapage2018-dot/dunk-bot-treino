@@ -55,7 +55,21 @@ data class EstadoJogo(
     // branca/cartas (>=0,42). direitaBranco = fracao de branco na faixa
     // dos botoes a direita; menu/cartas e claro, partida nao.
     val placarBranco: Float = 0f,
-    val direitaBranco: Float = 0f
+    val direitaBranco: Float = 0f,
+    // Percepcao do MODELO (par int8 + decode C, integrado 2027-01-01):
+    // oponente mais perto de mim e aliado mais perto (excluindo eu),
+    // so preenchidos com deteccao FRESCA (idade <=800ms) e portao
+    // forte neste quadro; senao modeloFresco=false e coordenadas -1.
+    // conf = heat da classe; acionavel ja exige conf>=0,5 + margem.
+    val modeloFresco: Boolean = false,
+    val modeloIdadeMs: Long = -1,
+    val modeloQuandoMs: Long = 0, // captura da inferencia (dedupe confirmacao)
+    val modeloOppX: Float = -1f, val modeloOppY: Float = -1f,
+    val modeloOppConf: Float = 0f, val modeloOppAcionavel: Boolean = false,
+    val modeloAliX: Float = -1f, val modeloAliY: Float = -1f,
+    val modeloAliConf: Float = 0f, val modeloAliAcionavel: Boolean = false,
+    val modeloOppDist: Float = -1f, // distancia eu->opp modelo (-1 sem medida)
+    val modeloAliDist: Float = -1f
 ) {
     /** O que o bot enxerga, pro overlay: eu/oponente/bola ou nao viu. */
     fun resumoEntidades(): String {
@@ -65,7 +79,11 @@ data class EstadoJogo(
             " oponente ${pos(oponenteX, oponenteY)}${if (oponenteX >= 0f && !oponenteNesteQuadro) "~rastreado" else ""}" +
             (if (oponentePerto) " PERTO" else "") +
             " icone-bola ${pos(iconeBolaX, iconeBolaY)}" +
-            (if (euComBola) " EU COM BOLA" else if (companheiroComBola) " companheiro com bola" else "")
+            (if (euComBola) " EU COM BOLA" else if (companheiroComBola) " companheiro com bola" else "") +
+            if (modeloFresco) " modelo opp ${pos(modeloOppX, modeloOppY)}" +
+                " conf %.2f dist %.2f".format(modeloOppConf, modeloOppDist) +
+                " ali ${pos(modeloAliX, modeloAliY)} conf %.2f".format(modeloAliConf)
+            else " modelo sem leitura fresca"
     }
 }
 
@@ -138,6 +156,45 @@ object ConfirmacaoOponente {
     fun reiniciar() { seguidos = 0; ultimoX = -1f; ultimoY = -1f }
 }
 
+/**
+ * Confirmacao do oponente pelo MODELO: 2 inferencias SEGUIDAS (quadros
+ * de captura distintos) com oponente acionavel perto de mim
+ * (dist<=0,15) e sem salto de posicao. Uma inferencia so, conf fraca
+ * ou quadro velho = incerteza = nao age (toco/roubada proibidos).
+ * O circulo de marcacao continua valendo em paralelo (ConfirmacaoOponente).
+ */
+object ConfirmacaoModelo {
+    const val INFERENCIAS = 2
+    const val DIST_MAX = 0.15f
+    private const val SALTO_MAX = 0.12f
+    private var seguidas = 0
+    private var ultimoQuandoMs = 0L
+    private var ultimoX = -1f
+    private var ultimoY = -1f
+    private var confirmado = false
+
+    fun atualizar(e: EstadoJogo): Boolean {
+        if (!e.modeloFresco) { confirmado = false; return false }
+        if (e.modeloQuandoMs == ultimoQuandoMs) return confirmado // mesma inferencia
+        ultimoQuandoMs = e.modeloQuandoMs
+        val perto = e.modeloOppAcionavel && e.modeloOppDist in 0f..DIST_MAX
+        if (!perto) {
+            seguidas = 0; ultimoX = -1f; ultimoY = -1f; confirmado = false
+            return false
+        }
+        val saltou = ultimoX >= 0f &&
+            kotlin.math.hypot(e.modeloOppX - ultimoX, e.modeloOppY - ultimoY) > SALTO_MAX
+        seguidas = if (saltou) 1 else seguidas + 1
+        ultimoX = e.modeloOppX; ultimoY = e.modeloOppY
+        confirmado = seguidas >= INFERENCIAS
+        return confirmado
+    }
+    fun reiniciar() {
+        seguidas = 0; ultimoQuandoMs = 0L; ultimoX = -1f; ultimoY = -1f
+        confirmado = false
+    }
+}
+
 /** Regras do playbook do LeBron base (build fisica). Somente treino contra bot. */
 object MotorDecisao {
     fun decidir(e: EstadoJogo): Decisao {
@@ -150,12 +207,16 @@ object MotorDecisao {
         // NADA DE ACAO SEM PERCEPCAO: sem ver meu anel, nao ajo.
         if (e.euX < 0f) return Decisao(Acao.AGUARDAR_LEITURA, "nao vi meu anel: zero acao")
         if (!e.atacando) {
-            val opConfirmado = ConfirmacaoOponente.atualizar(e)
+            val opCirculo = ConfirmacaoOponente.atualizar(e)
+            val opModelo = ConfirmacaoModelo.atualizar(e)
+            val opConfirmado = opCirculo || opModelo
+            val fonte = if (opCirculo) "circulo" else "modelo"
+            val distAlvo = if (opCirculo) ConfirmacaoOponente.distancia(e) else e.modeloOppDist
             return when {
-                // Toco SO com oponente perto de verdade + bola subindo.
-                // (Antes: toco no ar sem inimigo - autoclicker, relato Fixa.)
+                // Toco SO com oponente perto confirmado (circulo OU
+                // modelo 2 inferencias) + bola subindo. Sem isso: nunca.
                 opConfirmado && (e.atacanteAnimandoArremesso || e.bolaSubindo) ->
-                    Decisao(Acao.CHASEDOWN_BLOCK, "alvo perto confirmado (dist %.2f) + bola subindo: toco".format(ConfirmacaoOponente.distancia(e)))
+                    Decisao(Acao.CHASEDOWN_BLOCK, "alvo $fonte perto confirmado (dist %.2f) + bola subindo: toco".format(distAlvo))
                 opConfirmado -> Repertorio.defesa(e)
                 // Rebote: bola subindo (arremesso no ar) sem oponente colado
                 // = disputar o rebote embaixo do garrafao (relato Fixa: parado
@@ -165,20 +226,35 @@ object MotorDecisao {
             }
         }
         if (e.comBola == false) {
+            if (!e.modeloFresco && !e.bolaSubindo)
+                return Decisao(Acao.AGUARDAR_LEITURA, "sem bola e sem modelo fresco: incerteza, nao ajo")
             val bonus = if (e.placarDiferenca <= -3) " (perdendo 3+: Concentrado 3 mais rapido)" else ""
             val semBola = Repertorio.semBola()
             return Decisao(semBola, "sem bola: ${semBola.name.lowercase().replace('_',' ')}$bonus")
         }
         if (e.doisMarcando || (e.companheiroLivre == true && (e.defensorDistanciaM ?: 9f) < 2f))
             return Decisao(Acao.PASSAR_LIVRE, "defensor colado/dois em cima: bola no companheiro livre")
-        if (e.defensorRecuou) {
+        // Modelo: defensor colado (acionavel, dist<=0,10) e aliado
+        // percebido longe dele = passe; defensor longe = arremesso.
+        if (e.modeloFresco && e.modeloOppAcionavel && e.modeloOppDist in 0f..0.10f &&
+            e.modeloAliAcionavel && e.modeloAliDist > 0.18f)
+            return Decisao(Acao.PASSAR_LIVRE,
+                "modelo: defensor colado dist %.2f, aliado livre: passe".format(e.modeloOppDist))
+        if (e.defensorRecuou || (e.modeloFresco && e.modeloOppAcionavel &&
+                e.modeloOppDist > 0.20f)) {
             // James '16 pos-buff: meia distancia Ball-Dominant forte;
             // defensor recuou = Dominant Jumper / step-back do Forward Post.
             return Decisao(Acao.DOMINANT_JUMPER, "defensor recuou: Dominant Jumper (buff meia distancia)")
         }
+        // Incerteza = nao age: combo so com modelo fresco, anel perto
+        // percebido ou eu com bola percebido. Sem nada: aguarda.
+        if (!e.modeloFresco && !e.anelPerto && !e.euComBola)
+            return Decisao(Acao.AGUARDAR_LEITURA, "ataque sem percepcao fresca: nao disparo combo")
         // Repertorio variado por contexto, sem repetir sempre o mesmo combo.
         val combo = Repertorio.comboAtaque(e)
-        return Decisao(combo, "repertorio: ${combo.name.lowercase().replace('_', ' ')}")
+        val ctxModelo = if (e.modeloFresco)
+            " (modelo opp dist %.2f conf %.2f)".format(e.modeloOppDist, e.modeloOppConf) else ""
+        return Decisao(combo, "repertorio: ${combo.name.lowercase().replace('_', ' ')}$ctxModelo")
     }
 }
 
@@ -196,22 +272,33 @@ object MotorAssistido {
         }
         if (e.euX < 0f) return Decisao(Acao.AGUARDAR_LEITURA, "assistido: nao vi meu anel, zero acao")
         if (!e.atacando) {
-            val opConfirmado = ConfirmacaoOponente.atualizar(e)
+            val opCirculo = ConfirmacaoOponente.atualizar(e)
+            val opModelo = ConfirmacaoModelo.atualizar(e)
+            val opConfirmado = opCirculo || opModelo
+            val fonte = if (opCirculo) "circulo" else "modelo"
+            val distAlvo = if (opCirculo) ConfirmacaoOponente.distancia(e) else e.modeloOppDist
             return when {
                 opConfirmado && (e.bolaSubindo || e.atacanteAnimandoArremesso) ->
-                    Decisao(Acao.CHASEDOWN_BLOCK, "assistido: alvo perto confirmado (dist %.2f) + bola subindo, toco".format(ConfirmacaoOponente.distancia(e)))
+                    Decisao(Acao.CHASEDOWN_BLOCK, "assistido: alvo $fonte perto confirmado (dist %.2f) + bola subindo, toco (toque unico)".format(distAlvo))
                 opConfirmado -> Repertorio.defesa(e)
-                e.bolaSubindo -> Decisao(Acao.REBOTE, "assistido: bola no ar, rebote")
+                e.bolaSubindo -> Decisao(Acao.REBOTE, "assistido: bola no ar, rebote (toque unico)")
                 else -> Decisao(Acao.AGUARDAR_LEITURA, "assistido: defendendo com voce, esperando janela")
             }
         }
-        // Ataque: so com o LeBron ativo (rotulo Passada do Rei) pra nao
-        // disparar combo no personagem errado.
-        // Rotulo pode nao casar ao vivo; nao travar o assistido por isso.
-        // Cooldown de combo no servico limita a frequencia.
+        // Ataque assistido: SO toque unico (combo com direcao de
+        // joystick nao cabe sem brigar com o movimento do Fixa) e so
+        // com percepcao: modelo fresco ou eu com bola/anel perto.
+        // Incerteza = nao toca em nada.
+        if (!e.modeloFresco && !e.euComBola && !e.anelPerto)
+            return Decisao(Acao.AGUARDAR_LEITURA, "assistido: sem percepcao fresca, nao toco")
+        if (e.modeloFresco && e.modeloOppAcionavel && e.modeloOppDist in 0f..0.10f &&
+            e.modeloAliAcionavel && e.modeloAliDist > 0.18f)
+            return Decisao(Acao.PASSAR_LIVRE,
+                "assistido: modelo defensor colado dist %.2f, aliado livre: passe (toque unico)"
+                    .format(e.modeloOppDist))
         val combo = Repertorio.comboAssistido(e)
         return Decisao(combo,
-            "assistido: janela de ataque, ${combo.name.lowercase().replace('_', ' ')}")
+            "assistido: janela de ataque, ${combo.name.lowercase().replace('_', ' ')} (toque unico)")
     }
 }
 

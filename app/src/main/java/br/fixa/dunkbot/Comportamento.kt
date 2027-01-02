@@ -54,13 +54,22 @@ object Comportamento {
     }
 
     private fun direcaoDefesa(e: EstadoJogo): Botoes.Movimento? {
-        // Sem circulo de marcacao percebido: parado. Nada de deslize sorteado.
-        if (e.oponenteX < 0f) { ultimoAlvo = "PARADO_SEM_ALVO"; return null }
+        // Alvo: circulo de marcacao percebido OU oponente do modelo
+        // fresco e acionavel. Sem nenhum dos dois: parado, nunca cego.
+        val usaModelo = e.oponenteX < 0f && e.modeloFresco && e.modeloOppAcionavel
+        if (e.oponenteX < 0f && !usaModelo) { ultimoAlvo = "PARADO_SEM_ALVO"; return null }
         // Mira na posicao PREVISTA do alvo (latencia compensada): num
         // jogo rapido, correr pra onde ele estava e chegar atrasado.
-        // A exigencia de alvo percebido/rastreado nao muda.
-        val alvoX = if (e.oponentePrevX >= 0f) e.oponentePrevX else e.oponenteX
-        val alvoY = if (e.oponentePrevY >= 0f) e.oponentePrevY else e.oponenteY
+        val alvoX = when {
+            usaModelo -> e.modeloOppX
+            e.oponentePrevX >= 0f -> e.oponentePrevX
+            else -> e.oponenteX
+        }
+        val alvoY = when {
+            usaModelo -> e.modeloOppY
+            e.oponentePrevY >= 0f -> e.oponentePrevY
+            else -> e.oponenteY
+        }
         val euX = if (e.euPrevX >= 0f) e.euPrevX else e.euX
         val euY = if (e.euPrevY >= 0f) e.euPrevY else e.euY
         val vx = alvoX - euX
@@ -68,9 +77,10 @@ object Comportamento {
         val dist = hypot(vx, vy)
         if (dist <= DIST_CONTEST) {
             // Chegou: fica parado contestando. Sem micro-recuo, sem colar.
-            ultimoAlvo = "ALVO_MARCACAO_PERTO_PARADO"; return null
+            ultimoAlvo = if (usaModelo) "ALVO_MODELO_PERTO_PARADO" else "ALVO_MARCACAO_PERTO_PARADO"
+            return null
         }
-        ultimoAlvo = "ALVO_MARCACAO"
+        ultimoAlvo = if (usaModelo) "ALVO_MODELO_OPP" else "ALVO_MARCACAO"
         val intensidade = when {
             dist > 0.22f -> 1.0f   // longe: corre pro alvo
             dist > 0.12f -> 0.7f   // aproxima sob controle
@@ -103,7 +113,20 @@ object Comportamento {
             dist > 0.18f -> 0.75f
             else -> 0.5f
         }
-        return Botoes.Movimento(vx / dist * intensidade, vy / dist * intensidade)
+        var dx = vx / dist; var dy = vy / dist
+        // Defensor do modelo colado na frente: desvia pro lado oposto
+        // dele (percebido, nao sorteado) mantendo rumo a cesta.
+        if (e.euComBola && e.modeloFresco && e.modeloOppAcionavel &&
+            e.modeloOppDist in 0f..0.09f) {
+            val ox = e.modeloOppX - euX; val oy = e.modeloOppY - euY
+            val od = hypot(ox, oy)
+            if (od > 0.001f) {
+                dx += -oy / od * 0.8f; dy += ox / od * 0.8f
+                val nd = hypot(dx, dy); dx /= nd; dy /= nd
+                ultimoAlvo = "CESTA_DESVIO_MODELO"
+            }
+        }
+        return Botoes.Movimento(dx * intensidade, dy * intensidade)
     }
 }
 
@@ -179,13 +202,24 @@ object Repertorio {
     }
 
     /** ASSISTIDO = semi-manual: Fixa SO movimenta; bot decide e executa
-     *  tudo o resto (atacar, combos, arremessar, passar). Mesmo repertorio
-     *  do automatico + passe quando marcado, sem esperar janela perfeita. */
+     *  SO TOQUE UNICO (combo com direcao de joystick nao cabe sem
+     *  brigar com o movimento dele; sequencia completa e do automatico).
+     *  Acoes aqui tem 1o toque fora do slot Defesa (SLOT_3). */
     fun comboAssistido(e: EstadoJogo): Acao {
-        if (e.anelPerto && kotlin.random.Random.nextInt(100) < 18) {
+        val colado = e.anelPerto || (e.modeloFresco && e.modeloOppAcionavel &&
+            e.modeloOppDist in 0f..0.12f)
+        if (colado && kotlin.random.Random.nextInt(100) < 18) {
             ultimo = Acao.PASSAR_LIVRE; return Acao.PASSAR_LIVRE
         }
-        return comboAtaque(e)
+        val escolhido = if (colado) escolher(listOf(
+            Acao.TOMAHAWK_SLAM to 40, Acao.DOMINANT_JUMPER to 35,
+            Acao.PULL_UP to 25
+        )) else escolher(listOf(
+            Acao.DOMINANT_JUMPER to 40, Acao.TOMAHAWK_SLAM to 35,
+            Acao.PULL_UP to 15, Acao.PUMP_FAKE to 10
+        ))
+        ultimo = escolhido
+        return escolhido
     }
 
     /** Defesa perto: roubada so em janela; contest e dash alternam pra
